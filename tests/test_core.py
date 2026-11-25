@@ -1,12 +1,16 @@
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import dakanu_api  # noqa: E402
 import llm_ocr  # noqa: E402
 import recognizer  # noqa: E402
+import settings  # noqa: E402
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "sample_scoreboard_clean.webp")
 SAMPLE_SMALL = os.path.join(os.path.dirname(__file__), "sample_scoreboard_blue_top.webp")
@@ -117,6 +121,42 @@ class LlmParseTest(unittest.TestCase):
 
     def test_trailing_blanks_trimmed(self):
         self.assertEqual(llm_ocr.parse_names("明雨MY\n\n\n"), ["明雨MY"])
+
+
+class SettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_path, self.old_dir = settings.PATH, settings.APP_DIR
+        settings.APP_DIR = Path(self.tmp.name)
+        settings.PATH = Path(self.tmp.name) / "settings.json"
+
+    def tearDown(self):
+        settings.PATH, settings.APP_DIR = self.old_path, self.old_dir
+        self.tmp.cleanup()
+
+    def test_defaults_when_file_missing(self):
+        loaded = settings.load()
+        expected = settings.defaults()
+        self.assertEqual(loaded["base_url"], expected["base_url"])
+        self.assertEqual(loaded["model"], expected["model"])
+        self.assertFalse(loaded["minimize_to_tray"])
+
+    def test_round_trip(self):
+        settings.save({"base_url": " http://127.0.0.1:1/v1 ", "api_key": " k ",
+                       "model": " m ", "minimize_to_tray": True})
+        self.assertEqual(settings.load(), {
+            "base_url": "http://127.0.0.1:1/v1", "api_key": "k",
+            "model": "m", "minimize_to_tray": True,
+        })
+
+
+class LlmModelsTest(unittest.TestCase):
+    def test_list_models_sorted_and_deduplicated(self):
+        payload = {"data": [{"id": "b"}, {"id": "a"}, {"id": "a"}]}
+        with mock.patch.object(llm_ocr, "_request_json", return_value=payload):
+            models = llm_ocr.list_models(
+                {"base_url": "http://x/v1", "api_key": "", "model": "m"})
+        self.assertEqual(models, ["a", "b"])
 
 
 class RecognizerTest(unittest.TestCase):

@@ -10,19 +10,22 @@ from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageGrab
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
-    QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSystemTrayIcon,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+import cursor_theme
 import dakanu_api
 import history
 import llm_ocr
 import recognizer
+import settings
+from settings_dialog import SettingsDialog
 
 TEXT = "#FFFFFF"
 MUTED = "#8E8E8E"
@@ -119,6 +122,16 @@ QDialog { background: #242424; }
 QMessageBox { background: #2B2B2B; }
 QMessageBox QLabel { color: #E6E6E6; }
 QToolTip { background: #333333; color: #FFFFFF; border: 1px solid #424242; padding: 4px 8px; }
+QMenu { background: #2B2B2B; border: 1px solid #424242; padding: 4px; }
+QMenu::item { padding: 6px 24px; border-radius: 4px; }
+QMenu::item:selected { background: #1F4A5F; color: #FFFFFF; }
+QMenu::separator { height: 1px; background: #3A3A3A; margin: 4px 8px; }
+QLabel#dlgTitle { font-size: 18px; font-weight: 600; color: #FFFFFF; }
+QLabel#fieldLabel { font-size: 13px; color: #C6C6C6; }
+QLineEdit#settingsField { background: #323232; border: 1px solid #4A4A4A; border-radius: 5px;
+                          padding: 0 10px; min-height: 34px; font-size: 13px; }
+QLineEdit#settingsField:focus { border-color: #4CC2FF; }
+QLabel#settingsStatus { font-size: 12px; color: #8E8E8E; }
 """
 
 
@@ -134,14 +147,14 @@ def resource_path(name):
 
 class Bridge(QObject):
     """把后台线程的事件转发回界面线程。"""
-    ocr_update = Signal(list, int)
-    ocr_done = Signal(list)
-    ocr_error = Signal(str)
+    ocr_update = Signal(list, int, int)
+    ocr_done = Signal(list, int)
+    ocr_error = Signal(str, int)
     progress = Signal(int, str, int)
     active = Signal(int, int)
     inactive = Signal(int, int)
     row_done = Signal(int, object, int)
-    idle = Signal()
+    idle = Signal(int)
 
 
 class MainWindow(QMainWindow):
@@ -155,6 +168,7 @@ class MainWindow(QMainWindow):
         self.versions = {}  # 表格行号 -> 编辑版本，旧查询结果据此丢弃
         self.pending = 0  # 已入队但还没完成（或还没被丢弃）的条目数
         self.stop_event = threading.Event()
+        self.run_id = 0
         self.query_queue = queue.Queue()
         self.total = 0
         self.done = 0
@@ -166,6 +180,10 @@ class MainWindow(QMainWindow):
         self.active_index = None
         self.active_phase = 0
         self._updating = False
+        self.ocr_token = 0
+        self.minimize_to_tray = settings.load()["minimize_to_tray"]
+        self.tray = None
+        self.tray_hint_shown = False
 
         self.bridge = Bridge()
         self.bridge.ocr_update.connect(self._on_ocr_update)
@@ -182,6 +200,7 @@ class MainWindow(QMainWindow):
         self._reload_history()
         self._update_buttons()
         self._fit_to_screen()
+        self._setup_tray()
 
         self.active_timer = QTimer(self)
         self.active_timer.setInterval(90)
@@ -194,7 +213,7 @@ class MainWindow(QMainWindow):
         button = QPushButton(text)
         if kind:
             button.setProperty("kind", kind)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setCursor(cursor_theme.hand())
         return button
 
     def _build(self):
@@ -230,15 +249,20 @@ class MainWindow(QMainWindow):
         self.text_btn = self._button("粘贴名单")
         self.start_btn = self._button("开始查询", "primary")
         self.llm_box = QCheckBox("LLM 识别")
-        self.llm_box.setToolTip("勾选后改用 LLM 接口识别截图（默认使用内置 OCR）")
+        self.llm_box.setToolTip(
+            f"勾选后使用 LLM 识别（{settings.load()['model']}）")
         check_icon = resource_path("check.png")
         if Path(check_icon).exists():
             self.llm_box.setStyleSheet(
                 'QCheckBox::indicator:checked { image: url("%s"); }'
                 % check_icon.replace("\\", "/"))
+        self.settings_btn = self._button("设置", "ghost")
+        self.settings_btn.setToolTip("LLM 接口与窗口设置")
+        self.settings_btn.clicked.connect(self._open_settings)
         for button in (self.import_btn, self.paste_btn, self.text_btn):
             header.addWidget(button)
         header.addWidget(self.llm_box)
+        header.addWidget(self.settings_btn)
         header.addWidget(self.start_btn)
         self.import_btn.clicked.connect(self._import_file)
         self.paste_btn.clicked.connect(self._paste_image)
@@ -341,7 +365,7 @@ class MainWindow(QMainWindow):
 
         self.add_btn = QPushButton("＋  添加一行")
         self.add_btn.setObjectName("addRow")
-        self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_btn.setCursor(cursor_theme.hand())
         self.add_btn.clicked.connect(self._add_row)
         layout.addWidget(self.add_btn)
 
@@ -388,7 +412,7 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("准备就绪：导入截图，或直接填写游戏名 / UID")
         self.status_label.setObjectName("footerStatus")
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        version = QLabel("v2.0")
+        version = QLabel("v2.1")
         version.setObjectName("version")
         layout.addWidget(self.dot)
         layout.addWidget(self.status_label, 1)
@@ -733,38 +757,40 @@ class MainWindow(QMainWindow):
             return
         self.busy = True
         self.recognizing = True
+        self.ocr_token += 1
+        token = self.ocr_token
         self._reset_slots(10)
         self.run_time = ""
         self.saved_this_run = False
         self.preview.clear()
         if self.llm_box.isChecked():
-            self._set_status(f"正在调用 LLM 识别截图（{llm_ocr.MODEL}）…")
+            self._set_status(f"正在调用 LLM 识别截图（{settings.load()['model']}）…")
             target = self._llm_job
         else:
             self._set_status("正在识别截图中：首次使用需要加载模型，约 30 秒，请稍候…")
             target = self._ocr_job
         self._notice_title()
         self._update_buttons()
-        threading.Thread(target=target, args=(source,), daemon=True).start()
+        threading.Thread(target=target, args=(source, token), daemon=True).start()
 
-    def _ocr_job(self, source):
+    def _ocr_job(self, source, token):
         try:
             names = recognizer.recognize(
                 source,
-                on_update=lambda names, index: self.bridge.ocr_update.emit(names, index),
+                on_update=lambda names, index: self.bridge.ocr_update.emit(names, index, token),
             )
-            self.bridge.ocr_done.emit(names)
+            self.bridge.ocr_done.emit(names, token)
         except Exception as error:
-            self.bridge.ocr_error.emit(str(error))
+            self.bridge.ocr_error.emit(str(error), token)
 
-    def _llm_job(self, source):
+    def _llm_job(self, source, token):
         try:
-            self.bridge.ocr_done.emit(llm_ocr.recognize(source))
+            self.bridge.ocr_done.emit(llm_ocr.recognize(source), token)
         except Exception as error:
-            self.bridge.ocr_error.emit(str(error))
+            self.bridge.ocr_error.emit(str(error), token)
 
-    def _on_ocr_update(self, names, index):
-        if not self.recognizing or index >= self.table.rowCount():
+    def _on_ocr_update(self, names, index, token):
+        if token != self.ocr_token or not self.recognizing or index >= self.table.rowCount():
             return
         name = names[index]
         if name == self._cell_text(index, NAME_COL):
@@ -777,7 +803,9 @@ class MainWindow(QMainWindow):
         found = sum(1 for i in range(self.table.rowCount()) if self._cell_text(i, NAME_COL))
         self._set_status(f"正在识别截图… 已识别 {found} 个玩家名")
 
-    def _on_ocr(self, names):
+    def _on_ocr(self, names, token):
+        if token != self.ocr_token:
+            return
         self.busy = False
         self.recognizing = False
         found = [name for name in names if name]
@@ -799,7 +827,9 @@ class MainWindow(QMainWindow):
         self._update_buttons()
         QTimer.singleShot(300, self._start_query)
 
-    def _on_ocr_error(self, message):
+    def _on_ocr_error(self, message, token):
+        if token != self.ocr_token:
+            return
         self.busy = False
         self.recognizing = False
         self._set_status(f"识别失败：{message}（可重新导入截图再试）", error=True)
@@ -911,13 +941,15 @@ class MainWindow(QMainWindow):
 
     def _enqueue(self, index, name, uid):
         if not self.busy:
+            self.run_id += 1
+            self.stop_event = threading.Event()
             self.busy = True
             self.done = 0
             self.total = 0
-        self.stop_event.clear()
         self.total += 1
         self.pending += 1
-        self.query_queue.put((index, name, uid, self.versions.get(index, 0)))
+        self.query_queue.put((index, name, uid, self.versions.get(index, 0),
+                              self.run_id, self.stop_event))
         self._notice_title()
         self._update_buttons()
 
@@ -965,32 +997,33 @@ class MainWindow(QMainWindow):
             item = self.query_queue.get()
             if item is None:
                 return
-            index, name, uid, version = item
+            index, name, uid, version, run_id, stop_event = item
             if version != self.versions.get(index):
-                self.bridge.idle.emit()
+                self.bridge.idle.emit(run_id)
                 continue
-            while not self.stop_event.is_set():
+            while not stop_event.is_set():
                 left = dakanu_api.ID_INTERVAL - (time.monotonic() - last_start)
                 if left <= 0:
                     break
                 self.bridge.progress.emit(index, f"等待 {math.ceil(left)} 秒", version)
                 time.sleep(min(0.25, left))
-            if self.stop_event.is_set():
+            if stop_event.is_set():
                 self.bridge.inactive.emit(index, version)
-                self.bridge.idle.emit()
+                self.bridge.idle.emit(run_id)
                 continue
             last_start = time.monotonic()
             self.bridge.active.emit(index, version)
             try:
-                row = self._query_one(client, index, name, uid, version)
+                row = self._query_one(client, index, name, uid, version, stop_event)
             except Exception as error:  # 查询线程不能因单条异常退出
                 row = self._failed(name or uid, f"查询异常：{error}", uid)
-            if not self.stop_event.is_set():
+            if not stop_event.is_set():
                 self.bridge.row_done.emit(index, row, version)
             self.bridge.inactive.emit(index, version)
-            self.bridge.idle.emit()
+            self.bridge.idle.emit(run_id)
 
-    def _query_one(self, client, index, name, uid, version):
+    def _query_one(self, client, index, name, uid, version, stop_event=None):
+        stop_event = stop_event or self.stop_event
         attempt = 0
         nickname = name or uid
         while True:
@@ -1010,13 +1043,13 @@ class MainWindow(QMainWindow):
                 retryable, message = True, f"网络错误：{error}"
             except ValueError as error:  # 返回的不是 JSON（例如网关错误页）
                 retryable, message = True, f"返回内容异常：{error}"
-            if retryable and attempt < len(RETRY_WAITS) and not self.stop_event.is_set():
+            if retryable and attempt < len(RETRY_WAITS) and not stop_event.is_set():
                 wait = RETRY_WAITS[attempt]
                 attempt += 1
                 self.bridge.progress.emit(
                     index, f"{message}，{wait} 秒后重试 {attempt}/{len(RETRY_WAITS)}", version)
                 end = time.monotonic() + wait
-                while time.monotonic() < end and not self.stop_event.is_set():
+                while time.monotonic() < end and not stop_event.is_set():
                     time.sleep(0.25)
                 continue
             return self._failed(name or nickname, message, uid)
@@ -1030,21 +1063,36 @@ class MainWindow(QMainWindow):
     def _stop_query(self):
         if not self.busy:
             return
+        if self.recognizing:
+            self.ocr_token += 1
+            self.recognizing = False
+            self.busy = False
+            for index in range(self.table.rowCount()):
+                if self._cell_text(index, STATUS_COL) == "识别中…":
+                    self._set_status_cell(index, "已停止")
+            self._set_status("已停止识别")
+            self._notice_title()
+            self._update_buttons()
+            return
         self.stop_event.set()
+        self.run_id += 1
+        self.busy = False
+        self.pending = 0
+        self.active_index = None
+        if hasattr(self, "active_timer"):
+            self.active_timer.stop()
+        self.active_frame.hide()
+        for index in range(self.table.rowCount()):
+            self.versions[index] = self.versions.get(index, 0) + 1
+            if index not in self.rows and (
+                    self._cell_text(index, NAME_COL) or self._cell_text(index, UID_COL)):
+                self._set_status_cell(index, "已停止")
         while True:
             try:
-                index = self.query_queue.get_nowait()[0]
+                self.query_queue.get_nowait()
             except queue.Empty:
                 break
-            self.versions[index] = self.versions.get(index, 0) + 1
-            self.pending = max(0, self.pending - 1)
-            if index < self.table.rowCount():
-                self._set_status_cell(index, "已停止")
-        self._set_status("正在停止…已完成的结果会保留")
-        self._update_buttons()
-        if self.active_index is None and self.pending == 0:
-            # 没有正在请求的行时，worker 阻塞在队列上不会再发 idle，这里主动收尾
-            QTimer.singleShot(0, lambda: self._on_idle(decrement=False))
+        self._finish_run(stopped=True)
 
     def _on_progress(self, index, text, version):
         if version != self.versions.get(index):
@@ -1062,10 +1110,10 @@ class MainWindow(QMainWindow):
         self._set_active(index)
 
     def _on_inactive(self, index, version):
-        if index == self.active_index:
-            self._set_active(None)
         if version != self.versions.get(index):
             return
+        if index == self.active_index:
+            self._set_active(None)
         if index < self.table.rowCount():
             status = self._cell_text(index, STATUS_COL)
             if status.startswith(("查询中", "等待")):
@@ -1082,11 +1130,16 @@ class MainWindow(QMainWindow):
         self._refresh_preview()
         self._update_buttons()
 
-    def _on_idle(self, decrement=True):
+    def _on_idle(self, run_id, decrement=True):
+        if run_id != self.run_id:
+            return
         if decrement:
             self.pending = max(0, self.pending - 1)
         if self.pending or self.active_index is not None or not self.query_queue.empty() or not self.busy:
             return
+        self._finish_run(stopped=False)
+
+    def _finish_run(self, stopped):
         self.busy = False
         self._notice_title()
         snapshot = self._snapshot_rows()
@@ -1096,8 +1149,11 @@ class MainWindow(QMainWindow):
             self._reload_history()
         ok = sum(1 for row in self.rows.values() if not row.get("error"))
         failed = len(self.rows) - ok
-        hint = "，可点“重试失败项”" if failed else ""
-        self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{hint}；结果已保存到历史记录")
+        if stopped:
+            self._set_status(f"已停止：成功 {ok} 条，未完成的行已标记停止；结果已保存到历史记录")
+        else:
+            hint = "，可点“重试失败项”" if failed else ""
+            self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{hint}；结果已保存到历史记录")
         self._update_buttons()
 
     # 复制与历史 ----------------------------------------------------------
@@ -1168,6 +1224,70 @@ class MainWindow(QMainWindow):
             self._reload_history()
             self._set_status("查询历史已清空")
 
+    # 设置与托盘 ----------------------------------------------------------
+    def _open_settings(self):
+        dialog = SettingsDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            config = settings.load()
+            self.minimize_to_tray = config["minimize_to_tray"]
+            self._setup_tray()
+            if not self.minimize_to_tray and not self.isVisible():
+                self.showNormal()
+            self.llm_box.setToolTip(f"勾选后使用 LLM 识别（{config['model']}）")
+            self._set_status("设置已保存")
+
+    def _setup_tray(self):
+        if not self.minimize_to_tray or not QSystemTrayIcon.isSystemTrayAvailable():
+            if self.tray is not None:
+                self.tray.hide()
+                self.tray.deleteLater()
+                self.tray = None
+            return
+        if self.tray is not None:
+            return
+        self.tray = QSystemTrayIcon(QIcon(resource_path("DakanuQuery.ico")), self)
+        self.tray.setToolTip("dakanu 战绩查询")
+        menu = QMenu(self.tray)
+        show_action = menu.addAction("显示主窗口")
+        show_action.triggered.connect(self._restore_from_tray)
+        menu.addSeparator()
+        quit_action = menu.addAction("退出")
+        quit_action.triggered.connect(self._quit_from_tray)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger,
+                      QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._restore_from_tray()
+
+    def _restore_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_from_tray(self):
+        if self.tray is not None:
+            self.tray.hide()
+        QApplication.quit()
+
+    def _hide_to_tray(self):
+        if not self.minimize_to_tray or self.tray is None:
+            return
+        self.hide()
+        if not self.tray_hint_shown:
+            self.tray.showMessage(
+                "dakanu 战绩查询", "已最小化到托盘，双击图标恢复窗口",
+                QSystemTrayIcon.MessageIcon.Information, 2500)
+            self.tray_hint_shown = True
+
+    def changeEvent(self, event):
+        if (event.type() == QEvent.Type.WindowStateChange
+                and self.isMinimized() and self.minimize_to_tray):
+            QTimer.singleShot(0, self._hide_to_tray)
+        super().changeEvent(event)
+
     # 窗口 ----------------------------------------------------------------
     @staticmethod
     def _apply_dark_titlebar(widget):
@@ -1180,6 +1300,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.stop_event.set()
+        if self.tray is not None:
+            self.tray.hide()
         event.accept()
 
 
@@ -1191,6 +1313,7 @@ def main():
     app.setFont(QFont("Microsoft YaHei UI", 10))
     app.setStyleSheet(STYLE)
     app.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
+    app._cursor_theme = cursor_theme.CursorTheme(app)
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mingyu.DakanuQuery")
     except (AttributeError, OSError):

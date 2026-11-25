@@ -1,25 +1,79 @@
-"""可选的 LLM 截图识别：调用 OpenAI 兼容的 /chat/completions 接口读取玩家名。"""
+"""可选的 LLM 截图识别：调用 OpenAI 兼容接口读取玩家名。"""
 import base64
 import json
-import os
 import re
+import time
 import urllib.error
 import urllib.request
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
+import settings
 from recognizer import clean_name
 
-BASE_URL = os.environ.get("DAKANU_LLM_BASE_URL", "http://127.0.0.1:3425/v1")
-MODEL = os.environ.get("DAKANU_LLM_MODEL", "auto/glm-5.3-flash")
 TIMEOUT = 120
+TEST_TIMEOUT = 30
 
 PROMPT = ("这是一张《卡拉彼丘》对战结算截图。请从上到下依次读出双方 10 名玩家的游戏名"
           "（不要左侧序号），每行一个名字，共 10 行；不要输出解释、编号或标点。"
           "无法辨认的行输出空行。")
+TEST_PROMPT = "这是一张测试图片。请只回复 OK，不要输出其他内容。"
 
 NUMBER_PREFIX = re.compile(r"^\s*(?:\d{1,2}\s*[.、:：)）]|[-*•])\s*")
+
+
+def _config(config=None):
+    data = settings.defaults()
+    if isinstance(config, dict):
+        for key in ("base_url", "api_key", "model"):
+            if config.get(key) is not None:
+                data[key] = str(config[key]).strip()
+    return data
+
+
+def _endpoint(base_url, path):
+    return base_url.rstrip("/") + path
+
+
+def _headers(api_key):
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    return headers
+
+
+def _request_json(url, api_key, payload=None, timeout=TIMEOUT, method="POST"):
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, headers=_headers(api_key), method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError(f"接口返回 {error.code}：{detail}") from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"无法连接接口：{error.reason}") from error
+    except OSError as error:
+        raise RuntimeError(f"无法连接接口：{error}") from error
+    try:
+        return json.loads(raw)
+    except ValueError as error:
+        raise RuntimeError(f"接口返回的不是 JSON：{raw[:160]}") from error
+
+
+def _message_text(body):
+    try:
+        message = body["choices"][0]["message"]
+    except (KeyError, IndexError, TypeError) as error:
+        raise RuntimeError("接口返回格式异常，缺少 choices[0].message") from error
+    content = message.get("content", "")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return str(content)
 
 
 def _image_data_url(source):
@@ -28,6 +82,14 @@ def _image_data_url(source):
     buffer = BytesIO()
     image.save(buffer, format="JPEG", quality=90)
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _test_image_data_url():
+    image = Image.new("RGB", (48, 48), (255, 255, 255))
+    ImageDraw.Draw(image).rectangle((14, 14, 33, 33), fill=(20, 20, 20))
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def parse_names(text):
@@ -58,9 +120,50 @@ def parse_names(text):
     return names[:10]
 
 
-def recognize(source):
+def list_models(config=None):
+    cfg = _config(config)
+    body = _request_json(
+        _endpoint(cfg["base_url"], "/models"), cfg["api_key"], timeout=20, method="GET")
+    data = body.get("data") if isinstance(body, dict) else body
+    if not isinstance(data, list):
+        raise RuntimeError("接口没有返回模型列表")
+    models = []
+    for item in data:
+        if isinstance(item, dict):
+            model_id = item.get("id") or item.get("name")
+        else:
+            model_id = item
+        if model_id:
+            models.append(str(model_id))
+    return sorted(set(models))
+
+
+def test_connection(config=None):
+    """发一张小图测试接口与模型是否可用。"""
+    cfg = _config(config)
     payload = {
-        "model": MODEL,
+        "model": cfg["model"],
+        "temperature": 0,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": TEST_PROMPT},
+            {"type": "image_url", "image_url": {"url": _test_image_data_url()}},
+        ]}],
+    }
+    start = time.monotonic()
+    body = _request_json(
+        _endpoint(cfg["base_url"], "/chat/completions"), cfg["api_key"],
+        payload, timeout=TEST_TIMEOUT)
+    reply = _message_text(body).strip()
+    if not reply:
+        raise RuntimeError("模型没有返回内容")
+    return {"elapsed": time.monotonic() - start, "reply": reply[:40]}
+
+
+def recognize(source, config=None):
+    cfg = _config(config)
+    payload = {
+        "model": cfg["model"],
         "temperature": 0,
         "max_tokens": 800,
         "messages": [{"role": "user", "content": [
@@ -68,30 +171,13 @@ def recognize(source):
             {"type": "image_url", "image_url": {"url": _image_data_url(source)}},
         ]}],
     }
-    request = urllib.request.Request(
-        BASE_URL.rstrip("/") + "/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            body = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"LLM 接口返回 {error.code}：{detail}") from error
-    except urllib.error.URLError as error:
-        raise RuntimeError(f"无法连接 LLM 接口 {BASE_URL}：{error.reason}") from error
-    except ValueError as error:
-        raise RuntimeError(f"LLM 返回内容不是 JSON：{error}") from error
-    try:
-        message = body["choices"][0]["message"]
-    except (KeyError, IndexError, TypeError) as error:
-        raise RuntimeError("LLM 返回格式异常") from error
-    content = message.get("content", "")
-    if isinstance(content, list):
-        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    names = parse_names(str(content))
+        body = _request_json(
+            _endpoint(cfg["base_url"], "/chat/completions"), cfg["api_key"],
+            payload, timeout=TIMEOUT)
+    except RuntimeError as error:
+        raise RuntimeError(f"LLM {error}") from error
+    names = parse_names(_message_text(body))
     if not any(names):
         raise RuntimeError("LLM 没有从截图里读到玩家名")
     return names

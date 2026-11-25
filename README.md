@@ -12,7 +12,8 @@
 6. 点“复制文案”把全部结果复制成一段文本；每次查询自动保存到左侧历史记录。
 7. 查询失败（站点超时）的行会标红，点“重试失败项”只重查这些行。
 8. 拖动表头列边界可以调整列宽。
-9. 勾选“LLM 识别”后改用 LLM 接口识别截图（默认关闭，仍使用内置 OCR）。
+9. 勾选“LLM 识别”后改用 LLM 接口识别截图（默认关闭，仍使用内置 OCR）；点“设置”可以修改接口地址、API 密钥和模型，并可测试连接、获取模型列表。
+10. 设置里可勾选“最小化到托盘”：勾选后最小化会收进托盘，双击托盘图标恢复；不勾选时正常最小化到任务栏。
 
 ## 说明
 
@@ -21,13 +22,14 @@
 - 截图需包含完整的战绩表（5 行 + 5 行）。程序按“击败/阵亡/助攻”列自动定位每一行，支持不同分辨率和红蓝队上下顺序。
 - 识别不准的名字可以直接单击修改；查询时若没有完全同名的玩家，会自动采用最接近的搜索结果，并在状态列和文案里标注“近似匹配”。
 - 识别结果会自动去掉游戏名里的空格，并把常见的形近误识别字符 ゝ 修正为 丶、西里尔 о 修正为 o。
-- LLM 识别默认调用 `http://127.0.0.1:3425/v1` 的 `auto/glm-5.3-flash`，可用环境变量 `DAKANU_LLM_BASE_URL` / `DAKANU_LLM_MODEL` 修改。
-- 历史记录保存在 `%APPDATA%\DakanuQuery\history.json`。
+- LLM 识别默认调用 `http://127.0.0.1:3425/v1` 的 `auto/glm-5.3-flash`，可在“设置”中修改；环境变量 `DAKANU_LLM_BASE_URL` / `DAKANU_LLM_API_KEY` / `DAKANU_LLM_MODEL` 作为未保存设置时的默认值。
+- 界面使用随包分发的自定义鼠标指针（箭头、文本、手型）。
+- 历史记录保存在 `%APPDATA%\DakanuQuery\history.json`，设置保存在 `%APPDATA%\DakanuQuery\settings.json`。
 
 ## 从源码运行与打包
 
 ```
 pip install -r requirements.txt
 python app.py
-pyinstaller --noconfirm --onefile --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
+pyinstaller --noconfirm --onefile --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
 ```
