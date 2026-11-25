@@ -1,4 +1,4 @@
-"""对战截图 → 玩家 dakanu 战绩查询工具（tkinter 界面）。"""
+"""对战截图 → 玩家 dakanu 战绩查询工具（PySide6 界面）。"""
 import colorsys
 import ctypes
 import math
@@ -6,240 +6,569 @@ import queue
 import sys
 import threading
 import time
-import tkinter as tk
 from datetime import datetime
-from tkinter import filedialog, messagebox, ttk
+from pathlib import Path
 
 from PIL import Image, ImageGrab
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
+    QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
 
 import dakanu_api
 import history
+import llm_ocr
 import recognizer
 
-BG = "#0f141f"
-PANEL = "#151b29"
-CARD = "#1d2538"
-LINE = "#222b3f"
-TEXT = "#e6eaf2"
-MUTED = "#8a93a6"
-ACCENT = "#4f7cff"
-DANGER = "#ff8a8a"
-FONT = ("Microsoft YaHei UI", 10)
-FONT_BOLD = ("Microsoft YaHei UI", 10, "bold")
-FONT_TITLE = ("Microsoft YaHei UI", 16, "bold")
+TEXT = "#FFFFFF"
+MUTED = "#8E8E8E"
+ACCENT = "#4CC2FF"
+DANGER = "#FF99A4"
+SUCCESS = "#6CCB5F"
+WARN = "#FFD56B"
 
 COLUMNS = [
-    ("idx", "#", 34, "center"),
-    ("name", "游戏名", 140, "w"),
-    ("uid", "UID", 80, "center"),
-    ("level", "等级", 50, "center"),
-    ("kd", "KD", 50, "center"),
-    ("damage", "回合伤害", 75, "center"),
-    ("privacy", "隐私保护", 70, "center"),
-    ("best", "最高段位", 105, "center"),
-    ("season", "本赛季最高", 105, "center"),
-    ("rounds", "场次", 50, "center"),
-    ("winrate", "胜率", 55, "center"),
-    ("status", "状态", 70, "center"),
+    ("#", 40, "c"),
+    ("游戏名", 110, "l"),
+    ("UID", 92, "c"),
+    ("等级", 46, "c"),
+    ("KD", 46, "c"),
+    ("回合伤害", 72, "c"),
+    ("隐私保护", 68, "c"),
+    ("最高段位", 120, "c"),
+    ("本赛季最高", 106, "c"),
+    ("场次", 46, "c"),
+    ("胜率", 60, "c"),
+    ("状态", 82, "c"),
 ]
-NAME_COLUMN = "#2"
-UID_COLUMN = "#3"
+NAME_COL = 1
+UID_COL = 2
+STATUS_COL = 11
 RETRY_WAITS = (5, 10, 15)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 # 行出现/变更时短暂扫过的背景色（暗彩虹，保证文字可读）
 FLASH_COLORS = ["#3b2f6b", "#2c3f8f", "#1f6f6a", "#5c6420", "#8a4322", "#7a2450", "#4d247a"]
 
-
-def setup_dpi():
-    """声明 DPI 感知，避免 Windows 把窗口拉伸导致字体发虚。须在创建窗口前调用。"""
-    try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # 每显示器 v2
-        return
-    except (AttributeError, OSError):
-        pass
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except (AttributeError, OSError):
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except (AttributeError, OSError):
-            pass
+STYLE = """
+QWidget { color: #E6E6E6; font-family: "Microsoft YaHei UI", "Segoe UI"; }
+QWidget#root { background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 #242424, stop:1 #1B1B1B); }
+QLabel#title { font-size: 24px; font-weight: 600; color: #FFFFFF; }
+QLabel#desc { font-size: 12px; color: #8E8E8E; }
+QLabel#section { font-size: 13px; font-weight: 600; color: #E6E6E6; }
+QLabel#hint { font-size: 12px; color: #8E8E8E; }
+QLabel#footerStatus { font-size: 12px; color: #C6C6C6; }
+QLabel#version { font-size: 12px; color: #8E8E8E; }
+QFrame#card { background: #2B2B2B; border: 1px solid #383838; border-radius: 8px; }
+QFrame#footer { background: #2B2B2B; border: 1px solid #383838; border-radius: 8px; }
+QPushButton { background: #323232; color: #E6E6E6; border: 1px solid #424242; border-radius: 5px;
+              padding: 0 14px; min-height: 32px; font-size: 13px; }
+QPushButton:hover { background: #3C3C3C; }
+QPushButton:pressed { background: #484848; }
+QPushButton:disabled { color: #6E6E6E; background: #2A2A2A; border-color: #383838; }
+QPushButton[kind="primary"] { background: #4CC2FF; color: #002538; border: 0; font-weight: 600; padding: 0 18px; }
+QPushButton[kind="primary"]:hover { background: #63CBFF; }
+QPushButton[kind="primary"]:pressed { background: #3FAFDE; }
+QPushButton[kind="primary"]:disabled { background: #2E3B42; color: #6E7B82; }
+QPushButton[kind="ghost"] { background: transparent; border: 0; color: #4CC2FF; min-height: 28px; padding: 0 8px; }
+QPushButton[kind="ghost"]:hover { background: #272727; border-radius: 5px; }
+QPushButton[kind="ghost"]:disabled { color: #5B6670; background: transparent; }
+QPushButton[kind="danger"] { color: #FF99A4; }
+QPushButton[kind="danger"]:disabled { color: #6E6E6E; }
+QCheckBox { font-size: 13px; color: #C6C6C6; spacing: 8px; }
+QCheckBox:disabled { color: #6E6E6E; }
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px;
+                       background: #2A2A2A; border: 1px solid #4A4A4A; }
+QCheckBox::indicator:hover { border-color: #6E6E6E; }
+QCheckBox::indicator:checked { background: #4CC2FF; border-color: #4CC2FF; }
+QPushButton#addRow { background: transparent; border: 1px dashed #4A4A4A; color: #C6C6C6; border-radius: 8px; min-height: 36px; }
+QPushButton#addRow:hover { background: #313131; border-color: #4CC2FF; color: #FFFFFF; }
+QPushButton#addRow:disabled { border-color: #3A3A3A; color: #6E6E6E; background: transparent; }
+QListWidget { background: #232323; border: 1px solid #383838; border-radius: 8px; padding: 4px;
+              outline: none; font-size: 12px; }
+QListWidget::item { padding: 9px 8px; border-radius: 6px; color: #C6C6C6; }
+QListWidget::item:hover { background: #313131; }
+QListWidget::item:selected { background: #1F4A5F; color: #FFFFFF; }
+QTableWidget { background: #232323; alternate-background-color: #272727; border: 0; border-radius: 8px;
+               gridline-color: transparent; selection-background-color: #1F4A5F; selection-color: #FFFFFF;
+               font-size: 13px; }
+QTableWidget::item { padding: 0 6px; border: 0; }
+QTableWidget::item:selected { background: #1F4A5F; color: #FFFFFF; }
+QHeaderView::section { background: #2B2B2B; color: #C6C6C6; padding: 7px 6px; border: 0;
+                       border-right: 1px solid #3A3A3A; border-bottom: 1px solid #3A3A3A;
+                       font-size: 12px; font-weight: 600; }
+QHeaderView::section:hover { background: #333333; }
+QTableCornerButton::section { background: #2B2B2B; border: 0; }
+QPlainTextEdit { background: #1F1F1F; border: 1px solid #383838; border-radius: 8px; color: #C6C6C6;
+                 padding: 8px 10px; font-size: 12px; selection-background-color: #1F4A5F; }
+QLineEdit { background: #323232; color: #FFFFFF; border: 1px solid #4CC2FF; border-radius: 4px;
+            padding: 0 4px; selection-background-color: #245A73; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #565656; border-radius: 4px; min-height: 28px; }
+QScrollBar::handle:vertical:hover { background: #6E6E6E; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: #565656; border-radius: 4px; min-width: 28px; }
+QScrollBar::handle:horizontal:hover { background: #6E6E6E; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+QDialog { background: #242424; }
+QMessageBox { background: #2B2B2B; }
+QMessageBox QLabel { color: #E6E6E6; }
+QToolTip { background: #333333; color: #FFFFFF; border: 1px solid #424242; padding: 4px 8px; }
+"""
 
 
 def _text(value):
     return "-" if value is None else str(value)
 
 
-class App(tk.Tk):
+def resource_path(name):
+    base = getattr(sys, "_MEIPASS", None)
+    root = Path(base) if base else Path(__file__).resolve().parent
+    return str(root / name)
+
+
+class Bridge(QObject):
+    """把后台线程的事件转发回界面线程。"""
+    ocr_update = Signal(list, int)
+    ocr_done = Signal(list)
+    ocr_error = Signal(str)
+    progress = Signal(int, str, int)
+    active = Signal(int, int)
+    inactive = Signal(int, int)
+    row_done = Signal(int, object, int)
+    idle = Signal()
+
+
+class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.scale = self.winfo_fpixels("1i") / 96.0
-        self.tk.call("tk", "scaling", self.winfo_fpixels("1i") / 72.0)
-        self.title("dakanu 战绩查询")
-        # 按屏幕可用区域限制大小并居中，避免窗口底部被任务栏挡住
-        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
-        width = min(self._s(1220), screen_w - self._s(40))
-        height = min(self._s(780), screen_h - self._s(120))
-        self.geometry(f"{width}x{height}+{max(0, (screen_w - width) // 2)}"
-                      f"+{max(0, (screen_h - height) // 2 - self._s(30))}")
-        self.minsize(min(self._s(1000), width), min(self._s(680), height))
-        self.configure(bg=BG)
-        self.events = queue.Queue()
-        self.stop_event = threading.Event()
+        self.setWindowTitle("dakanu 战绩查询")
+        self.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
         self.busy = False
         self.recognizing = False
-        self.rows = {}  # 表格行号 -> 结果
+        self.rows = {}  # 表格行号 -> 查询结果
         self.versions = {}  # 表格行号 -> 编辑版本，旧查询结果据此丢弃
+        self.pending = 0  # 已入队但还没完成（或还没被丢弃）的条目数
+        self.stop_event = threading.Event()
         self.query_queue = queue.Queue()
         self.total = 0
         self.done = 0
         self.saved_this_run = False
         self.run_time = ""
         self.entries = []
+        self.cell_cache = {}
         self.flash_tokens = {}
         self.active_index = None
         self.active_phase = 0
-        self.active_frames = []
-        self.active_ticking = False
-        self.editor_commit = None
+        self._updating = False
 
-        self._setup_style()
+        self.bridge = Bridge()
+        self.bridge.ocr_update.connect(self._on_ocr_update)
+        self.bridge.ocr_done.connect(self._on_ocr)
+        self.bridge.ocr_error.connect(self._on_ocr_error)
+        self.bridge.progress.connect(self._on_progress)
+        self.bridge.active.connect(self._on_active)
+        self.bridge.inactive.connect(self._on_inactive)
+        self.bridge.row_done.connect(self._on_row)
+        self.bridge.idle.connect(self._on_idle)
+
         self._build()
         self._reset_slots(10)
         self._reload_history()
         self._update_buttons()
+        self._fit_to_screen()
+
+        self.active_timer = QTimer(self)
+        self.active_timer.setInterval(90)
+        self.active_timer.timeout.connect(self._active_tick)
+
         threading.Thread(target=self._query_worker, daemon=True).start()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(100, self._poll)
 
-    def _s(self, value):
-        """把 96 DPI 下的像素值换算到当前屏幕。"""
-        return int(round(value * self.scale))
-
-    # 样式与布局 ----------------------------------------------------------
-    def _setup_style(self):
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure("Dark.Treeview", background=PANEL, fieldbackground=PANEL,
-                        foreground=TEXT, rowheight=self._s(34), font=FONT, borderwidth=0)
-        style.configure("Dark.Treeview.Heading", background=CARD, foreground=MUTED,
-                        font=FONT_BOLD, relief="flat", padding=self._s(6))
-        style.map("Dark.Treeview", background=[("selected", "#26395f")],
-                  foreground=[("selected", "#ffffff")])
-        style.map("Dark.Treeview.Heading", background=[("active", CARD)])
-        style.configure("Dark.Vertical.TScrollbar", background=CARD, troughcolor=PANEL,
-                        bordercolor=PANEL, arrowcolor=MUTED)
-
-    def _button(self, parent, text, command, primary=False, danger=False):
-        if primary:
-            colors = dict(bg=ACCENT, fg="#ffffff", active="#6389ff")
-        else:
-            colors = dict(bg=CARD, fg=DANGER if danger else TEXT, active="#26304a")
-        return tk.Button(parent, text=text, command=command, font=FONT, relief="flat",
-                         bd=0, padx=self._s(14), pady=self._s(7), cursor="hand2",
-                         bg=colors["bg"], fg=colors["fg"], activebackground=colors["active"],
-                         activeforeground=colors["fg"], disabledforeground="#566077")
+    # 界面搭建 ------------------------------------------------------------
+    def _button(self, text, kind=None):
+        button = QPushButton(text)
+        if kind:
+            button.setProperty("kind", kind)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
 
     def _build(self):
-        header = tk.Frame(self, bg=BG)
-        header.pack(fill="x", padx=self._s(20), pady=(self._s(18), self._s(10)))
-        titles = tk.Frame(header, bg=BG)
-        titles.pack(side="left", fill="x", expand=True)
-        tk.Label(titles, text="对战数据查询", font=FONT_TITLE, fg="#ffffff", bg=BG).pack(anchor="w")
-        self.status = tk.Label(titles, text="导入截图后会自动识别并开始查询（也可直接粘贴截图）",
-                               font=FONT, fg=MUTED, bg=BG)
-        self.status.pack(anchor="w", pady=(self._s(2), 0))
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(24, 16, 24, 14)
+        outer.setSpacing(12)
 
-        actions = tk.Frame(header, bg=BG)
-        actions.pack(side="right")
-        self.import_btn = self._button(actions, "导入截图", self._import_file)
-        self.paste_btn = self._button(actions, "粘贴截图", self._paste_image)
-        self.text_btn = self._button(actions, "粘贴名单", self._import_text)
-        self.start_btn = self._button(actions, "开始查询", self._start_query, primary=True)
-        self.retry_btn = self._button(actions, "重试失败项", self._retry_failed)
-        self.stop_btn = self._button(actions, "停止", self._stop_query)
-        self.copy_btn = self._button(actions, "复制文案", self._copy_text, primary=True)
-        self.new_history_btn = self._button(actions, "新开查询", self._new_history)
-        self.add_row_btn = self._button(actions, "添加一行", self._add_row)
-        for button in (self.import_btn, self.paste_btn, self.text_btn, self.start_btn,
-                       self.retry_btn, self.stop_btn, self.copy_btn,
-                       self.new_history_btn, self.add_row_btn):
-            button.pack(side="left", padx=(self._s(8), 0))
+        # 顶部：图标 + 标题 + 导入 / 开始查询
+        header = QHBoxLayout()
+        header.setSpacing(14)
+        icon = QLabel()
+        pixmap = QIcon(resource_path("DakanuQuery.ico")).pixmap(96, 96)
+        if not pixmap.isNull():
+            icon.setPixmap(pixmap.scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        title = QLabel("对战数据查询")
+        title.setObjectName("title")
+        desc = QLabel("识别《卡拉彼丘》对战截图，查询 dakanu 玩家数据")
+        desc.setObjectName("desc")
+        titles.addWidget(title)
+        titles.addWidget(desc)
+        header.addWidget(icon)
+        header.addLayout(titles)
+        header.addStretch(1)
 
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=self._s(20), pady=(0, self._s(18)))
+        self.import_btn = self._button("导入截图")
+        self.paste_btn = self._button("粘贴截图")
+        self.text_btn = self._button("粘贴名单")
+        self.start_btn = self._button("开始查询", "primary")
+        self.llm_box = QCheckBox("LLM 识别")
+        self.llm_box.setToolTip("勾选后改用 LLM 接口识别截图（默认使用内置 OCR）")
+        check_icon = resource_path("check.png")
+        if Path(check_icon).exists():
+            self.llm_box.setStyleSheet(
+                'QCheckBox::indicator:checked { image: url("%s"); }'
+                % check_icon.replace("\\", "/"))
+        for button in (self.import_btn, self.paste_btn, self.text_btn):
+            header.addWidget(button)
+        header.addWidget(self.llm_box)
+        header.addWidget(self.start_btn)
+        self.import_btn.clicked.connect(self._import_file)
+        self.paste_btn.clicked.connect(self._paste_image)
+        self.text_btn.clicked.connect(self._import_text)
+        self.start_btn.clicked.connect(self._start_query)
+        outer.addLayout(header)
 
-        side = tk.Frame(body, bg=BG, width=self._s(250))
-        side.pack(side="left", fill="y", padx=(0, self._s(16)))
-        side.pack_propagate(False)
-        tk.Label(side, text="查询历史", font=FONT_BOLD, fg=MUTED, bg=BG).pack(
-            anchor="w", pady=(0, self._s(8)))
-        self.history_list = tk.Listbox(side, font=FONT, bg=PANEL, fg=TEXT, relief="flat", bd=0,
-                                       highlightthickness=1, highlightbackground=LINE,
-                                       selectbackground="#26395f", selectforeground="#ffffff",
-                                       activestyle="none")
-        self.history_list.pack(fill="both", expand=True)
-        self.history_list.bind("<<ListboxSelect>>", self._on_history_select)
-        history_btns = tk.Frame(side, bg=BG)
-        history_btns.pack(fill="x", pady=(self._s(10), 0))
-        self.delete_history_btn = self._button(history_btns, "删除所选", self._delete_history, danger=True)
-        self.clear_history_btn = self._button(history_btns, "清空", self._clear_history, danger=True)
-        self.delete_history_btn.pack(side="left")
-        self.clear_history_btn.pack(side="left", padx=(self._s(8), 0))
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(self._history_card())
+        main = QVBoxLayout()
+        main.setSpacing(10)
+        main.addWidget(self._table_card(), 1)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addStretch(1)
+        self.retry_btn = self._button("重试失败项")
+        self.stop_btn = self._button("停止", "danger")
+        self.retry_btn.clicked.connect(self._retry_failed)
+        self.stop_btn.clicked.connect(self._stop_query)
+        actions.addWidget(self.retry_btn)
+        actions.addWidget(self.stop_btn)
+        main.addLayout(actions)
+        main.addWidget(self._preview_card())
+        body.addLayout(main, 1)
+        outer.addLayout(body, 1)
+        outer.addWidget(self._footer())
 
-        main = tk.Frame(body, bg=BG)
-        main.pack(side="left", fill="both", expand=True)
-        tree_frame = tk.Frame(main, bg=BG)
-        tree_frame.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(tree_frame, columns=[c[0] for c in COLUMNS], show="headings",
-                                 style="Dark.Treeview", selectmode="browse")
-        for key, title, width, anchor in COLUMNS:
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=self._s(width), minwidth=self._s(36),
-                             anchor=anchor, stretch=True)
-        self.tree.tag_configure("odd", background="#1a2132")
-        self.tree.tag_configure("error", foreground=DANGER)
-        scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview,
-                               style="Dark.Vertical.TScrollbar")
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.tree.bind("<Button-1>", self._begin_edit)
-        self.tree.bind("<Configure>", lambda _event: self._position_active(), add="+")
-        # 查询中的行：四根细边框叠在行边缘，颜色循环变化形成炫彩边框
-        self.active_frames = [tk.Frame(self.tree, bg=ACCENT) for _ in range(4)]
+    def _history_card(self):
+        card = QFrame()
+        card.setObjectName("card")
+        card.setFixedWidth(252)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+        title = QLabel("查询历史")
+        title.setObjectName("section")
+        self.new_btn = self._button("＋  新开查询")
+        self.new_btn.clicked.connect(self._new_query)
+        self.history_list = QListWidget()
+        self.history_list.currentRowChanged.connect(self._on_history_select)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.delete_history_btn = self._button("删除所选", "danger")
+        self.clear_history_btn = self._button("清空", "danger")
+        self.delete_history_btn.clicked.connect(self._delete_history)
+        self.clear_history_btn.clicked.connect(self._clear_history)
+        buttons.addWidget(self.delete_history_btn)
+        buttons.addWidget(self.clear_history_btn)
+        layout.addWidget(title)
+        layout.addWidget(self.new_btn)
+        layout.addWidget(self.history_list, 1)
+        layout.addLayout(buttons)
+        return card
 
-        tk.Label(main, text="复制文案预览（单击游戏名或 UID 可修改，点“添加一行”加行）",
-                 font=FONT_BOLD, fg=MUTED, bg=BG).pack(anchor="w", pady=(self._s(14), self._s(8)))
-        self.preview = tk.Text(main, height=7, font=FONT, bg=PANEL, fg=TEXT, relief="flat", bd=0,
-                               padx=self._s(12), pady=self._s(10), wrap="word",
-                               highlightthickness=1, highlightbackground=LINE)
-        self.preview.pack(fill="x")
-        self.preview.configure(state="disabled")
+    def _table_card(self):
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        head = QHBoxLayout()
+        title = QLabel("对战名单")
+        title.setObjectName("section")
+        hint = QLabel("单击游戏名或 UID 可修改 · 拖动表头调整列宽")
+        hint.setObjectName("hint")
+        head.addWidget(title)
+        head.addStretch(1)
+        head.addWidget(hint)
+        layout.addLayout(head)
+
+        self.table = QTableWidget(0, len(COLUMNS))
+        self.table.setHorizontalHeaderLabels([column[0] for column in COLUMNS])
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setCornerButtonEnabled(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(32)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        header.setMinimumSectionSize(40)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.setHighlightSections(False)
+        header.setFixedHeight(34)
+        for col, (label, width, _align) in enumerate(COLUMNS):
+            self.table.setColumnWidth(col, width)
+            header_item = self.table.horizontalHeaderItem(col)
+            header_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            header_item.setToolTip(label)
+        self.table.cellClicked.connect(self._on_cell_clicked)
+        self.table.itemChanged.connect(self._on_item_changed)
+        self.table.verticalScrollBar().valueChanged.connect(self._position_active)
+        self.table.horizontalScrollBar().valueChanged.connect(self._position_active)
+        layout.addWidget(self.table, 1)
+
+        self.add_btn = QPushButton("＋  添加一行")
+        self.add_btn.setObjectName("addRow")
+        self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_btn.clicked.connect(self._add_row)
+        layout.addWidget(self.add_btn)
+
+        # 查询中的行：叠在行边缘的炫彩描边
+        self.active_frame = QFrame(self.table.viewport())
+        self.active_frame.setObjectName("activeRow")
+        self.active_frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.active_frame.setStyleSheet(
+            f"QFrame#activeRow {{ border: 2px solid {ACCENT}; border-radius: 6px; background: transparent; }}")
+        self.active_frame.hide()
+        return card
+
+    def _preview_card(self):
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(6)
+        head = QHBoxLayout()
+        title = QLabel("复制文案预览")
+        title.setObjectName("section")
+        self.copy_btn = self._button("复制文案", "ghost")
+        self.copy_btn.clicked.connect(self._copy_text)
+        head.addWidget(title)
+        head.addStretch(1)
+        head.addWidget(self.copy_btn)
+        layout.addLayout(head)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setFixedHeight(88)
+        self.preview.setPlaceholderText("查询完成后，这里会生成可以一键复制的战绩文案")
+        layout.addWidget(self.preview)
+        return card
+
+    def _footer(self):
+        footer = QFrame()
+        footer.setObjectName("footer")
+        footer.setFixedHeight(38)
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(14, 0, 14, 0)
+        layout.setSpacing(8)
+        self.dot = QLabel()
+        self.dot.setFixedSize(8, 8)
+        self.status_label = QLabel("准备就绪：导入截图，或直接填写游戏名 / UID")
+        self.status_label.setObjectName("footerStatus")
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        version = QLabel("v2.0")
+        version.setObjectName("version")
+        layout.addWidget(self.dot)
+        layout.addWidget(self.status_label, 1)
+        layout.addWidget(version)
+        self._set_status("准备就绪：导入截图，或直接填写游戏名 / UID")
+        return footer
+
+    def _fit_to_screen(self):
+        screen = QApplication.primaryScreen().availableGeometry()
+        width = min(1240, max(980, screen.width() - 40))
+        height = min(820, max(680, screen.height() - 80))
+        self.setMinimumSize(min(1100, width), min(700, height))
+        self.resize(width, height)
+        self.move(screen.x() + (screen.width() - width) // 2,
+                  screen.y() + (screen.height() - height) // 2)
 
     # 状态 ----------------------------------------------------------------
     def _set_status(self, text, error=False):
-        self.status.configure(text=text, fg=DANGER if error else MUTED)
+        self.status_label.setText(text)
+        if error:
+            dot_color = DANGER
+            self.status_label.setStyleSheet(f"color: {DANGER};")
+        else:
+            dot_color = ACCENT if (self.busy or self.recognizing) else SUCCESS
+            self.status_label.setStyleSheet("color: #C6C6C6;")
+        self.dot.setStyleSheet(f"background: {dot_color}; border-radius: 4px;")
 
     def _update_buttons(self):
         idle = not self.busy
+        names = self._names()
         has_errors = any(row.get("error") for row in self.rows.values())
-        self.import_btn.configure(state="normal" if idle else "disabled")
-        self.paste_btn.configure(state="normal" if idle else "disabled")
-        self.text_btn.configure(state="normal" if idle else "disabled")
-        self.start_btn.configure(state="normal" if idle and self._names() else "disabled")
-        self.retry_btn.configure(state="normal" if idle and has_errors else "disabled")
-        self.stop_btn.configure(state="normal" if self.busy else "disabled")
-        self.copy_btn.configure(state="normal" if self.rows else "disabled")
-        self.new_history_btn.configure(state="normal" if idle else "disabled")
-        self.add_row_btn.configure(state="normal" if idle else "disabled")
-        self.delete_history_btn.configure(state="normal" if idle else "disabled")
-        self.clear_history_btn.configure(state="normal" if idle else "disabled")
+        self.import_btn.setEnabled(idle)
+        self.paste_btn.setEnabled(idle)
+        self.text_btn.setEnabled(idle)
+        self.start_btn.setEnabled(idle and bool(names))
+        self.retry_btn.setEnabled(idle and has_errors)
+        self.stop_btn.setEnabled(self.busy)
+        self.copy_btn.setEnabled(bool(self.rows))
+        self.new_btn.setEnabled(idle)
+        self.add_btn.setEnabled(idle)
+        self.delete_history_btn.setEnabled(idle)
+        self.clear_history_btn.setEnabled(idle)
+        self.llm_box.setEnabled(not self.recognizing)
+
+    def _notice_title(self):
+        if self.busy:
+            self.setWindowTitle(f"dakanu 战绩查询 - 查询中 {self.done}/{self.total}")
+        else:
+            self.setWindowTitle("dakanu 战绩查询")
+
+    # 表格内容 ------------------------------------------------------------
+    def _row_values(self, index, row, status=None):
+        if status is None:
+            if row.get("error"):
+                status = "查询失败"
+            elif row.get("note"):
+                status = "近似匹配"
+            else:
+                status = "已完成"
+        win_rate = row.get("win_rate")
+        return [
+            str(index + 1),
+            row.get("name") or "",
+            row.get("uid") or "",
+            _text(row.get("level")),
+            _text(row.get("kd")),
+            _text(row.get("round_damage")),
+            row.get("privacy") or "",
+            row.get("best") or "",
+            row.get("season_best") or "",
+            _text(row.get("rounds")),
+            f"{win_rate}%" if win_rate is not None else "-",
+            status,
+        ]
+
+    def _set_row(self, index, row, status=None):
+        values = self._row_values(index, row, status)
+        self._updating = True
+        try:
+            for col, text in enumerate(values):
+                item = self.table.item(index, col)
+                if item is None:
+                    item = QTableWidgetItem()
+                    self.table.setItem(index, col, item)
+                item.setText(text)
+                if col in (NAME_COL, UID_COL):
+                    item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+                                  | Qt.ItemFlag.ItemIsEditable)
+                else:
+                    item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+                if col == NAME_COL:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                else:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setForeground(QBrush(QColor(self._text_color(col, row, values[STATUS_COL]))))
+        finally:
+            self._updating = False
+        self.cell_cache[(index, NAME_COL)] = values[NAME_COL].strip()
+        self.cell_cache[(index, UID_COL)] = values[UID_COL].strip()
+
+    @staticmethod
+    def _status_color(status):
+        if status == "已完成":
+            return SUCCESS
+        if status == "近似匹配":
+            return WARN
+        if status == "查询失败":
+            return DANGER
+        if status.startswith(("查询中", "等待", "排队中", "识别中")):
+            return ACCENT
+        return MUTED
+
+    def _text_color(self, col, row, status):
+        if col == 0:
+            return MUTED
+        if row.get("error"):
+            return DANGER
+        if col == STATUS_COL:
+            return self._status_color(status)
+        return TEXT
+
+    def _set_cell(self, index, col, text):
+        item = self.table.item(index, col)
+        if item is None:
+            return
+        self._updating = True
+        try:
+            item.setText(str(text))
+        finally:
+            self._updating = False
+        if col in (NAME_COL, UID_COL):
+            self.cell_cache[(index, col)] = str(text).strip()
+
+    def _set_status_cell(self, index, text, error=False):
+        item = self.table.item(index, STATUS_COL)
+        if item is None:
+            return
+        self._updating = True
+        try:
+            item.setText(text)
+        finally:
+            self._updating = False
+        row = self.rows.get(index) or {}
+        color = DANGER if (error or row.get("error")) else self._status_color(text)
+        item.setForeground(QBrush(QColor(color)))
+
+    def _cell_text(self, index, col):
+        item = self.table.item(index, col)
+        return item.text().strip() if item is not None else ""
+
+    def _reset_slots(self, count):
+        """准备好 count 行空位，名字和 UID 都能直接填。"""
+        self._set_active(None)
+        self.table.setRowCount(0)
+        self.rows = {}
+        self.versions = {}
+        self.cell_cache = {}
+        self.flash_tokens = {}
+        self.table.setRowCount(count)
+        for index in range(count):
+            self.versions[index] = 0
+            self._set_row(index, {"name": ""}, "空")
+
+    def _fill_table(self, names):
+        self._set_active(None)
+        self.table.setRowCount(0)
+        self.rows = {}
+        self.versions = {}
+        self.cell_cache = {}
+        self.flash_tokens = {}
+        self.table.setRowCount(len(names))
+        for index, name in enumerate(names):
+            self.versions[index] = 0
+            self._set_row(index, {"name": name}, "待查询")
 
     def _names(self):
         names = []
-        for iid in self.tree.get_children():
-            name = self.tree.set(iid, "name").strip()
-            uid = self.tree.set(iid, "uid").strip()
+        for index in range(self.table.rowCount()):
+            name = self._cell_text(index, NAME_COL)
+            uid = self._cell_text(index, UID_COL)
             if name or uid.isdigit():
                 names.append(name or uid)
         return names
@@ -250,10 +579,9 @@ class App(tk.Tk):
     def _snapshot_rows(self):
         """按表格导出：查完的用结果，没查到的以“未查询”占位，保证历史记录不丢行。"""
         rows = []
-        for iid in self.tree.get_children():
-            index = int(iid)
-            name = self.tree.set(iid, "name").strip()
-            uid = self.tree.set(iid, "uid").strip()
+        for index in range(self.table.rowCount()):
+            name = self._cell_text(index, NAME_COL)
+            uid = self._cell_text(index, UID_COL)
             if not name and not uid:
                 continue
             row = self.rows.get(index)
@@ -262,202 +590,132 @@ class App(tk.Tk):
             rows.append(row)
         return rows
 
-    def _set_preview(self, text):
-        self.preview.configure(state="normal")
-        self.preview.delete("1.0", "end")
-        self.preview.insert("1.0", text)
-        self.preview.configure(state="disabled")
-
     def _refresh_preview(self):
         rows = self._ordered_rows()
-        self._set_preview(dakanu_api.build_share_text(rows, self.run_time) if rows else "")
-
-    # 表格 ----------------------------------------------------------------
-    def _row_values(self, index, row, status=None):
-        if status is None:
-            if row.get("error"):
-                status = "查询失败"
-            elif row.get("note"):
-                status = "近似匹配"
-            else:
-                status = "已完成"
-        if row.get("error") and not row.get("uid"):
-            return (index + 1, row["name"], "", "", "", "", "", "", "", "", "", status)
-        win_rate = row.get("win_rate")
-        return (
-            index + 1, row["name"], row.get("uid") or "", _text(row.get("level")),
-            _text(row.get("kd")), _text(row.get("round_damage")), row.get("privacy") or "",
-            row.get("best") or "", row.get("season_best") or "", _text(row.get("rounds")),
-            f"{win_rate}%" if win_rate is not None else "-", status,
-        )
-
-    def _reset_slots(self, count):
-        """准备好 count 行空位，名字和 UID 都能直接填。"""
-        self.tree.delete(*self.tree.get_children())
-        self.rows = {}
-        self.versions = {}
-        self.flash_tokens = {}
-        self._set_active(None)
-        for index in range(count):
-            self.versions[index] = 0
-            self.tree.insert("", "end", iid=str(index),
-                             values=self._row_values(index, {"name": ""}, "空"),
-                             tags=("odd",) if index % 2 else ())
-
-    def _fill_table(self, names):
-        self.tree.delete(*self.tree.get_children())
-        self.rows = {}
-        self.versions = {}
-        self.flash_tokens = {}
-        self._set_active(None)
-        for index, name in enumerate(names):
-            self.versions[index] = 0
-            self.tree.insert("", "end", iid=str(index),
-                             values=self._row_values(index, {"name": name}, "待查询"),
-                             tags=("odd",) if index % 2 else ())
-
-    def _update_row(self, index, row, status=None):
-        tags = ["odd"] if index % 2 else []
-        if row.get("error"):
-            tags.append("error")
-        self.tree.item(str(index), values=self._row_values(index, row, status), tags=tags)
+        self.preview.setPlainText(dakanu_api.build_share_text(rows, self.run_time) if rows else "")
 
     # 行动画 --------------------------------------------------------------
-    def _base_tags(self, index):
-        tags = ["odd"] if index % 2 else []
-        row = self.rows.get(index)
-        if row and row.get("error"):
-            tags.append("error")
-        return tuple(tags)
-
     def _flash_row(self, index):
         """行出现或名字变化时，让背景快速扫过一组颜色。"""
+        if index >= self.table.rowCount():
+            return
         token = self.flash_tokens.get(index, 0) + 1
         self.flash_tokens[index] = token
-        tag = f"flash{index}"
 
         def step(frame):
-            if self.flash_tokens.get(index) != token or not self.tree.exists(str(index)):
+            if self.flash_tokens.get(index) != token or index >= self.table.rowCount():
                 return
             if frame >= len(FLASH_COLORS):
-                self.tree.item(str(index), tags=self._base_tags(index))
+                self._restore_row(index)
                 return
-            self.tree.tag_configure(tag, background=FLASH_COLORS[frame])
-            # 只保留 error 标签（只管前景色），避免和奇数行背景色抢优先级
-            row = self.rows.get(index)
-            tags = (tag, "error") if row and row.get("error") else (tag,)
-            self.tree.item(str(index), tags=tags)
-            self.after(65, step, frame + 1)
+            color = QBrush(QColor(FLASH_COLORS[frame]))
+            for col in range(len(COLUMNS)):
+                item = self.table.item(index, col)
+                if item is not None:
+                    item.setBackground(color)
+            QTimer.singleShot(65, lambda: step(frame + 1))
 
         step(0)
+
+    def _restore_row(self, index):
+        for col in range(len(COLUMNS)):
+            item = self.table.item(index, col)
+            if item is not None:
+                item.setData(Qt.ItemDataRole.BackgroundRole, None)
 
     def _set_active(self, index):
         self.active_index = index
         if index is None:
-            for frame in self.active_frames:
-                frame.place_forget()
+            if hasattr(self, "active_timer"):
+                self.active_timer.stop()
+            self.active_frame.hide()
             return
-        if not self.active_ticking:
-            self.active_ticking = True
-            self._active_tick()
+        if index >= self.table.rowCount():
+            self.active_index = None
+            self.active_frame.hide()
+            return
+        self._position_active()
+        self.active_frame.show()
+        self.active_frame.raise_()
+        if not self.active_timer.isActive():
+            self.active_timer.start()
 
     def _active_tick(self):
-        index = self.active_index
-        if index is None or not self.active_frames:
-            for frame in self.active_frames:
-                frame.place_forget()
-            self.active_ticking = False
+        if self.active_index is None:
+            self.active_timer.stop()
+            self.active_frame.hide()
             return
-        self.active_phase = (self.active_phase + 1) % 360
+        self.active_phase = (self.active_phase + 12) % 360
         red, green, blue = colorsys.hsv_to_rgb(self.active_phase / 360.0, 0.75, 1.0)
         color = f"#{int(red * 255):02x}{int(green * 255):02x}{int(blue * 255):02x}"
-        for frame in self.active_frames:
-            frame.configure(bg=color)
+        self.active_frame.setStyleSheet(
+            f"QFrame#activeRow {{ border: 2px solid {color}; border-radius: 6px; background: transparent; }}")
         self._position_active()
-        self.after(90, self._active_tick)
 
-    def _position_active(self):
-        if self.active_index is None or not self.active_frames:
+    def _position_active(self, *_):
+        if self.active_index is None:
             return
-        iid = str(self.active_index)
-        if not self.tree.exists(iid):
-            for frame in self.active_frames:
-                frame.place_forget()
+        index = self.active_index
+        if index >= self.table.rowCount():
+            self.active_frame.hide()
             return
-        bbox = self.tree.bbox(iid)
-        if not bbox:
-            for frame in self.active_frames:
-                frame.place_forget()
+        item = self.table.item(index, 0)
+        if item is None:
+            self.active_frame.hide()
             return
-        _x, y, _width, height = bbox
-        width = self.tree.winfo_width()
-        edge = max(2, self._s(2))
-        top, bottom, left, right = self.active_frames
-        top.place(x=0, y=y, width=width, height=edge)
-        bottom.place(x=0, y=y + height - edge, width=width, height=edge)
-        left.place(x=0, y=y, width=edge, height=height)
-        right.place(x=width - edge, y=y, width=edge, height=height)
-        for frame in self.active_frames:
-            frame.lift()
+        rect = self.table.visualItemRect(item)
+        viewport = self.table.viewport()
+        if not rect.isValid() or rect.bottom() < 0 or rect.top() > viewport.height():
+            self.active_frame.hide()
+            return
+        self.active_frame.setGeometry(0, rect.top(), max(0, viewport.width() - 1), rect.height())
+        self.active_frame.show()
+        self.active_frame.raise_()
 
-    def _begin_edit(self, event):
-        if self.recognizing or self.tree.identify_region(event.x, event.y) != "cell":
+    # 单元格编辑 ----------------------------------------------------------
+    def _on_cell_clicked(self, row, col):
+        if self.recognizing or col not in (NAME_COL, UID_COL):
             return
-        iid = self.tree.identify_row(event.y)
-        column = self.tree.identify_column(event.x)
-        if not iid or column not in (NAME_COLUMN, UID_COLUMN):
+        self.table.edit(self.table.model().index(row, col))
+        QTimer.singleShot(0, self._select_editor_text)
+
+    @staticmethod
+    def _select_editor_text():
+        widget = QApplication.focusWidget()
+        if isinstance(widget, QLineEdit):
+            widget.selectAll()
+
+    def _on_item_changed(self, item):
+        if self._updating or self.recognizing:
             return
-        if self.editor_commit is not None:
-            self.editor_commit()
-        bbox = self.tree.bbox(iid, column)
-        if not bbox:
+        row, col = item.row(), item.column()
+        if col not in (NAME_COL, UID_COL):
             return
-        x, y, width, height = bbox
-        key = "name" if column == NAME_COLUMN else "uid"
-        editor = tk.Entry(self.tree, font=FONT, bg=CARD, fg=TEXT, insertbackground=TEXT,
-                          relief="flat", bd=0,
-                          justify="left" if key == "name" else "center")
-        editor.insert(0, self.tree.set(iid, key))
-        editor.select_range(0, "end")
-        editor.place(x=x, y=y, width=width, height=height)
-        editor.focus_set()
-
-        def commit(_event=None):
-            if not editor.winfo_exists():
-                return
-            value = editor.get().strip()
-            self.editor_commit = None
-            editor.destroy()
-            index = int(iid)
-            old = self.tree.set(iid, key)
-            if value == old:
-                return
-            if key == "uid" and value and not value.isdigit():
-                self.tree.set(iid, "status", "UID 需为数字")
-                self._flash_row(index)
-                return
-            self.tree.set(iid, key, value)
-            if key == "name":
-                self.tree.set(iid, "uid", "")
-            self._requeue_row(index)
-
-        def cancel(_event=None):
-            self.editor_commit = None
-            editor.destroy()
-
-        self.editor_commit = commit
-        editor.bind("<Return>", commit)
-        editor.bind("<FocusOut>", commit)
-        editor.bind("<Escape>", cancel)
-        # 不让 Treeview 的类绑定再把焦点抢回表格，否则输入会落到空处
-        return "break"
+        key = "name" if col == NAME_COL else "uid"
+        value = item.text().strip()
+        old = self.cell_cache.get((row, col), "")
+        if value == old:
+            if item.text() != old:
+                self._set_cell(row, col, old)
+            return
+        if key == "uid" and value and not value.isdigit():
+            self._set_cell(row, col, old)
+            self._set_status_cell(row, "UID 非法", error=True)
+            self._flash_row(row)
+            self._set_status("UID 需为数字", error=True)
+            return
+        self.cell_cache[(row, col)] = value
+        if item.text() != value:
+            self._set_cell(row, col, value)
+        if key == "name":
+            self._set_cell(row, UID_COL, "")
+        self._requeue_row(row)
 
     # 截图导入 ------------------------------------------------------------
     def _import_file(self):
-        path = filedialog.askopenfilename(
-            title="选择对战截图",
-            filetypes=[("截图", "*.png *.jpg *.jpeg *.webp *.bmp"), ("所有文件", "*.*")],
-        )
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择对战截图", "",
+            "截图 (*.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*.*)")
         if path:
             self._start_ocr(path)
 
@@ -471,39 +729,52 @@ class App(tk.Tk):
             self._set_status("剪贴板里没有图片，请先截图（Win+Shift+S）后再粘贴", error=True)
 
     def _start_ocr(self, source):
+        if self.busy:
+            return
         self.busy = True
         self.recognizing = True
         self._reset_slots(10)
         self.run_time = ""
         self.saved_this_run = False
-        self._set_preview("")
-        self._set_status("正在识别截图中：首次使用需要加载模型，约 30 秒，请稍候…")
+        self.preview.clear()
+        if self.llm_box.isChecked():
+            self._set_status(f"正在调用 LLM 识别截图（{llm_ocr.MODEL}）…")
+            target = self._llm_job
+        else:
+            self._set_status("正在识别截图中：首次使用需要加载模型，约 30 秒，请稍候…")
+            target = self._ocr_job
+        self._notice_title()
         self._update_buttons()
-        threading.Thread(target=self._ocr_job, args=(source,), daemon=True).start()
+        threading.Thread(target=target, args=(source,), daemon=True).start()
 
     def _ocr_job(self, source):
         try:
             names = recognizer.recognize(
                 source,
-                on_update=lambda names, index: self.events.put(("ocr_update", names, index)),
+                on_update=lambda names, index: self.bridge.ocr_update.emit(names, index),
             )
-            self.events.put(("ocr", names))
+            self.bridge.ocr_done.emit(names)
         except Exception as error:
-            self.events.put(("ocr_error", str(error)))
+            self.bridge.ocr_error.emit(str(error))
+
+    def _llm_job(self, source):
+        try:
+            self.bridge.ocr_done.emit(llm_ocr.recognize(source))
+        except Exception as error:
+            self.bridge.ocr_error.emit(str(error))
 
     def _on_ocr_update(self, names, index):
-        if not self.recognizing or not self.tree.exists(str(index)):
+        if not self.recognizing or index >= self.table.rowCount():
             return
         name = names[index]
-        old = self.tree.set(str(index), "name")
-        if name == old:
+        if name == self._cell_text(index, NAME_COL):
             return
-        self.tree.set(str(index), "name", name)
-        self.tree.set(str(index), "uid", "")
-        self.tree.set(str(index), "status", "识别中…" if name else "空")
+        self._set_cell(index, NAME_COL, name)
+        self._set_cell(index, UID_COL, "")
+        self._set_status_cell(index, "识别中…" if name else "空")
         if name:
             self._flash_row(index)
-        found = sum(1 for iid in self.tree.get_children() if self.tree.set(iid, "name"))
+        found = sum(1 for i in range(self.table.rowCount()) if self._cell_text(i, NAME_COL))
         self._set_status(f"正在识别截图… 已识别 {found} 个玩家名")
 
     def _on_ocr(self, names):
@@ -512,69 +783,87 @@ class App(tk.Tk):
         found = [name for name in names if name]
         if not found:
             self._set_status("没有从截图里识别到玩家名，请确认截图包含完整对战报告", error=True)
+            self._notice_title()
             self._update_buttons()
             return
-        for iid in self.tree.get_children():
-            if self.tree.set(iid, "name"):
-                self.tree.set(iid, "status", "待查询")
-        self._set_status(f"识别完成：{len(found)} 个玩家，正在自动开始查询…"
-                         f"（可单击名字或 UID 修改）")
+        for index in range(self.table.rowCount()):
+            name = names[index] if index < len(names) else ""
+            if name and self._cell_text(index, NAME_COL) != name:
+                self._set_cell(index, NAME_COL, name)
+                self._set_cell(index, UID_COL, "")
+                self._flash_row(index)
+            if self._cell_text(index, NAME_COL):
+                self._set_status_cell(index, "待查询")
+        self._set_status(f"识别完成：{len(found)} 个玩家，正在自动开始查询…（可单击名字或 UID 修改）")
+        self._notice_title()
         self._update_buttons()
-        self.after(300, self._start_query)
+        QTimer.singleShot(300, self._start_query)
+
+    def _on_ocr_error(self, message):
+        self.busy = False
+        self.recognizing = False
+        self._set_status(f"识别失败：{message}（可重新导入截图再试）", error=True)
+        self._notice_title()
+        self._update_buttons()
 
     def _apply_names(self, names):
         self.run_time = ""
         self.saved_this_run = False
         self._fill_table(names)
-        self._set_preview("")
-        self.after(300, self._start_query)
+        self.preview.clear()
+        self._set_status(f"已导入 {len(names)} 个玩家，正在自动开始查询…")
+        QTimer.singleShot(300, self._start_query)
         self._update_buttons()
 
     # 从文字导入 ----------------------------------------------------------
     def _import_text(self):
         if self.busy:
             return
-        dialog = tk.Toplevel(self)
-        dialog.title("从文字导入")
-        dialog.configure(bg=BG)
-        dialog.transient(self)
-        dialog.grab_set()
-        dialog.geometry(f"{self._s(460)}x{self._s(400)}")
-        dialog.minsize(self._s(360), self._s(260))
-        dialog.resizable(True, True)
-        tk.Label(dialog, text="每行一个游戏名或 UID，识别后可再修改", font=FONT,
-                 fg=MUTED, bg=BG).pack(anchor="w", padx=self._s(16), pady=(self._s(14), self._s(8)))
-        # 按钮先占住底部，Text 再撑满剩余空间，避免按钮被挤出窗口
-        buttons = tk.Frame(dialog, bg=BG)
-        buttons.pack(side="bottom", fill="x", padx=self._s(16), pady=self._s(12))
-        text = tk.Text(dialog, font=FONT, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat",
-                       bd=0, height=8, padx=self._s(10), pady=self._s(8), highlightthickness=1,
-                       highlightbackground=LINE)
-        text.pack(fill="both", expand=True, padx=self._s(16))
-        text.focus_set()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("从文字导入")
+        dialog.setModal(True)
+        dialog.setMinimumSize(380, 300)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        hint = QLabel("每行一个游戏名或 UID，导入后仍可单击修改")
+        hint.setObjectName("hint")
+        edit = QPlainTextEdit()
+        edit.setPlaceholderText("例如：\n明雨MY\n8477265")
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = self._button("取消")
+        confirm = self._button("导入并查询", "primary")
+        buttons.addWidget(cancel)
+        buttons.addWidget(confirm)
+        layout.addWidget(hint)
+        layout.addWidget(edit, 1)
+        layout.addLayout(buttons)
 
-        def commit(_=None):
-            names = [line.strip() for line in text.get("1.0", "end").splitlines()]
-            names = [name for name in names if name]
-            dialog.destroy()
-            if names:
-                self._set_status(f"已导入 {len(names)} 个玩家，正在自动开始查询…")
-                self._apply_names(names)
+        def commit():
+            names = [line.strip() for line in edit.toPlainText().splitlines() if line.strip()]
+            if not names:
+                return
+            dialog.accept()
+            self._apply_names(names)
 
-        self._button(buttons, "取消", dialog.destroy).pack(side="right")
-        self._button(buttons, "导入并查询", commit, primary=True).pack(
-            side="right", padx=(0, self._s(8)))
-        dialog.bind("<Control-Return>", commit)
-        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        cancel.clicked.connect(dialog.reject)
+        confirm.clicked.connect(commit)
+        shortcut = QShortcut(QKeySequence("Ctrl+Return"), dialog)
+        shortcut.activated.connect(commit)
+        dialog.resize(480, 400)
+        self._apply_dark_titlebar(dialog)
+        edit.setFocus()
+        dialog.exec()
 
-    # 新开查询 ------------------------------------------------------------
-    def _new_history(self):
+    # 新开与加行 ----------------------------------------------------------
+    def _new_query(self):
         if self.busy:
             return
         self.run_time = ""
         self.saved_this_run = False
         self._reset_slots(10)
-        self._set_preview("")
+        self.preview.clear()
         self._set_status("已新建一条空白查询，填写名字或 UID 后点“开始查询”")
         self._update_buttons()
 
@@ -582,31 +871,28 @@ class App(tk.Tk):
         """在表格末尾追加一行空位，继续编号。"""
         if self.busy or self.recognizing:
             return
-        children = self.tree.get_children()
-        index = max((int(iid) for iid in children), default=-1) + 1
+        index = self.table.rowCount()
+        self.table.setRowCount(index + 1)
         self.versions[index] = 0
-        self.tree.insert("", "end", iid=str(index),
-                         values=self._row_values(index, {"name": ""}, "空"),
-                         tags=("odd",) if index % 2 else ())
-        self.tree.see(str(index))
+        self._set_row(index, {"name": ""}, "空")
+        self.table.scrollToBottom()
         self._update_buttons()
 
     # 查询 ----------------------------------------------------------------
     def _start_query(self):
-        if self.busy:
+        if self.busy or self.recognizing:
             return
         items = []
-        for iid in self.tree.get_children():
-            index = int(iid)
-            name = self.tree.set(iid, "name").strip()
-            uid = self.tree.set(iid, "uid").strip()
+        for index in range(self.table.rowCount()):
+            name = self._cell_text(index, NAME_COL)
+            uid = self._cell_text(index, UID_COL)
             if uid and not uid.isdigit():
-                self.tree.set(iid, "status", "UID 需为数字")
+                self._set_status_cell(index, "UID 非法", error=True)
                 continue
             if name or uid:
                 items.append((index, name, uid or None))
             else:
-                self._update_row(index, {"name": ""}, "空")
+                self._set_row(index, {"name": ""}, "空")
         if not items:
             return
         self.rows = {}
@@ -614,10 +900,10 @@ class App(tk.Tk):
         self.saved_this_run = False
         self.done = 0
         self.total = 0
-        self._set_preview("")
+        self.preview.clear()
         for index, name, uid in items:
             self.versions[index] = self.versions.get(index, 0) + 1
-            self._update_row(index, {"name": name, "uid": uid}, "排队中")
+            self._set_row(index, {"name": name, "uid": uid}, "排队中")
             self._enqueue(index, name, uid)
         self._set_status(f"开始查询 {self.total} 个玩家，每个 ID 间隔 {dakanu_api.ID_INTERVAL:.0f} 秒，"
                          f"失败自动重试 {len(RETRY_WAITS)} 次")
@@ -630,21 +916,22 @@ class App(tk.Tk):
             self.total = 0
         self.stop_event.clear()
         self.total += 1
+        self.pending += 1
         self.query_queue.put((index, name, uid, self.versions.get(index, 0)))
-        self.title(f"dakanu 战绩查询 - 查询中 {self.done}/{self.total}")
+        self._notice_title()
         self._update_buttons()
 
     def _requeue_row(self, index):
-        name = self.tree.set(str(index), "name").strip()
-        uid = self.tree.set(str(index), "uid").strip()
+        name = self._cell_text(index, NAME_COL)
+        uid = self._cell_text(index, UID_COL)
         self.versions[index] = self.versions.get(index, 0) + 1
         self.rows.pop(index, None)
         if not name and not uid:
-            self._update_row(index, {"name": ""}, "空")
+            self._set_row(index, {"name": ""}, "空")
             self._refresh_preview()
             self._update_buttons()
             return
-        self._update_row(index, {"name": name, "uid": uid or None}, "排队中")
+        self._set_row(index, {"name": name, "uid": uid or None}, "排队中")
         if not self.run_time:
             self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
         self.saved_this_run = False
@@ -658,13 +945,13 @@ class App(tk.Tk):
             return
         count = 0
         for index in sorted(failed):
-            name = self.tree.set(str(index), "name").strip()
-            uid = self.tree.set(str(index), "uid").strip()
+            name = self._cell_text(index, NAME_COL)
+            uid = self._cell_text(index, UID_COL)
             if not name and not uid.isdigit():
                 continue
             self.versions[index] = self.versions.get(index, 0) + 1
             self.rows.pop(index, None)
-            self._update_row(index, {"name": name, "uid": uid or None}, "排队中")
+            self._set_row(index, {"name": name, "uid": uid or None}, "排队中")
             self._enqueue(index, name, uid or None)
             count += 1
         if count:
@@ -680,25 +967,28 @@ class App(tk.Tk):
                 return
             index, name, uid, version = item
             if version != self.versions.get(index):
-                self.events.put(("idle",))
+                self.bridge.idle.emit()
                 continue
             while not self.stop_event.is_set():
                 left = dakanu_api.ID_INTERVAL - (time.monotonic() - last_start)
                 if left <= 0:
                     break
-                self.events.put(("progress", index, f"等待 {math.ceil(left)} 秒", version))
+                self.bridge.progress.emit(index, f"等待 {math.ceil(left)} 秒", version)
                 time.sleep(min(0.25, left))
             if self.stop_event.is_set():
-                self.events.put(("inactive", index, version))
-                self.events.put(("idle",))
+                self.bridge.inactive.emit(index, version)
+                self.bridge.idle.emit()
                 continue
             last_start = time.monotonic()
-            self.events.put(("active", index, version))
-            row = self._query_one(client, index, name, uid, version)
+            self.bridge.active.emit(index, version)
+            try:
+                row = self._query_one(client, index, name, uid, version)
+            except Exception as error:  # 查询线程不能因单条异常退出
+                row = self._failed(name or uid, f"查询异常：{error}", uid)
             if not self.stop_event.is_set():
-                self.events.put(("row", index, row, version))
-            self.events.put(("inactive", index, version))
-            self.events.put(("idle",))
+                self.bridge.row_done.emit(index, row, version)
+            self.bridge.inactive.emit(index, version)
+            self.bridge.idle.emit()
 
     def _query_one(self, client, index, name, uid, version):
         attempt = 0
@@ -711,7 +1001,7 @@ class App(tk.Tk):
                     resolved, note = dakanu_api.resolve_uid(client, name)
                 data = dakanu_api.query_player(
                     client, resolved, nickname,
-                    lambda text: self.events.put(("progress", index, text, version)),
+                    lambda text: self.bridge.progress.emit(index, text, version),
                 )
                 return dakanu_api.to_row(name or nickname, data, note)
             except dakanu_api.QueryError as error:
@@ -723,8 +1013,8 @@ class App(tk.Tk):
             if retryable and attempt < len(RETRY_WAITS) and not self.stop_event.is_set():
                 wait = RETRY_WAITS[attempt]
                 attempt += 1
-                self.events.put(("progress", index,
-                                 f"{message}，{wait} 秒后重试 {attempt}/{len(RETRY_WAITS)}", version))
+                self.bridge.progress.emit(
+                    index, f"{message}，{wait} 秒后重试 {attempt}/{len(RETRY_WAITS)}", version)
                 end = time.monotonic() + wait
                 while time.monotonic() < end and not self.stop_event.is_set():
                     time.sleep(0.25)
@@ -747,27 +1037,28 @@ class App(tk.Tk):
             except queue.Empty:
                 break
             self.versions[index] = self.versions.get(index, 0) + 1
-            if self.tree.exists(str(index)):
-                self.tree.set(str(index), "status", "已停止")
+            self.pending = max(0, self.pending - 1)
+            if index < self.table.rowCount():
+                self._set_status_cell(index, "已停止")
         self._set_status("正在停止…已完成的结果会保留")
         self._update_buttons()
-        if self.active_index is None:
+        if self.active_index is None and self.pending == 0:
             # 没有正在请求的行时，worker 阻塞在队列上不会再发 idle，这里主动收尾
-            self.after(0, self._on_idle)
+            QTimer.singleShot(0, lambda: self._on_idle(decrement=False))
 
     def _on_progress(self, index, text, version):
         if version != self.versions.get(index):
             return
-        if self.tree.exists(str(index)):
-            self.tree.set(str(index), "status", text)
-        self.title(f"dakanu 战绩查询 - 查询中 {self.done}/{self.total}")
+        if index < self.table.rowCount():
+            self._set_status_cell(index, text)
+        self._notice_title()
         self._set_status(f"已完成 {self.done}/{self.total}，当前：{text}")
 
     def _on_active(self, index, version):
         if version != self.versions.get(index):
             return
-        if self.tree.exists(str(index)):
-            self.tree.set(str(index), "status", "查询中")
+        if index < self.table.rowCount():
+            self._set_status_cell(index, "查询中")
         self._set_active(index)
 
     def _on_inactive(self, index, version):
@@ -775,28 +1066,29 @@ class App(tk.Tk):
             self._set_active(None)
         if version != self.versions.get(index):
             return
-        if self.tree.exists(str(index)):
-            status = self.tree.set(str(index), "status")
-            if status.startswith("查询中") or status.startswith("等待"):
-                self.tree.set(str(index), "status", "已停止" if self.stop_event.is_set() else "—")
+        if index < self.table.rowCount():
+            status = self._cell_text(index, STATUS_COL)
+            if status.startswith(("查询中", "等待")):
+                self._set_status_cell(index, "已停止" if self.stop_event.is_set() else "—")
 
     def _on_row(self, index, row, version):
         if version != self.versions.get(index):
             return
         self.rows[index] = row
         self.done += 1
-        self._update_row(index, row)
+        self._set_row(index, row)
         self._flash_row(index)
-        if row.get("note"):
-            self.tree.set(str(index), "status", "近似匹配")
-        self.title(f"dakanu 战绩查询 - 查询中 {self.done}/{self.total}")
+        self._notice_title()
         self._refresh_preview()
+        self._update_buttons()
 
-    def _on_idle(self):
-        if self.active_index is not None or not self.query_queue.empty() or not self.busy:
+    def _on_idle(self, decrement=True):
+        if decrement:
+            self.pending = max(0, self.pending - 1)
+        if self.pending or self.active_index is not None or not self.query_queue.empty() or not self.busy:
             return
         self.busy = False
-        self.title("dakanu 战绩查询")
+        self._notice_title()
         snapshot = self._snapshot_rows()
         if snapshot:
             history.save_run(snapshot, self.run_time, replace=self.saved_this_run)
@@ -813,89 +1105,100 @@ class App(tk.Tk):
         rows = self._ordered_rows()
         if not rows:
             return
-        self.clipboard_clear()
-        self.clipboard_append(dakanu_api.build_share_text(rows, self.run_time))
+        QApplication.clipboard().setText(dakanu_api.build_share_text(rows, self.run_time))
         self._set_status("文案已复制到剪贴板")
 
     def _reload_history(self):
         self.entries = history.load()
-        self.history_list.delete(0, "end")
+        self.history_list.blockSignals(True)
+        self.history_list.clear()
         for entry in self.entries:
-            ok = sum(1 for row in entry["rows"] if not row.get("error"))
-            self.history_list.insert("end", f"{entry['time']}   {ok}/{len(entry['rows'])} 成功")
+            rows = entry["rows"]
+            ok = sum(1 for row in rows if not row.get("error"))
+            self.history_list.addItem(f"{entry['time']}   {ok}/{len(rows)} 成功")
+        self.history_list.blockSignals(False)
         self._update_buttons()
 
-    def _on_history_select(self, _):
-        selection = self.history_list.curselection()
-        if not selection or self.busy:
+    def _on_history_select(self, row):
+        if row < 0 or row >= len(self.entries) or self.busy:
             return
-        entry = self.entries[selection[0]]
+        entry = self.entries[row]
         self.run_time = entry["time"]
         self.saved_this_run = True
-        self.tree.delete(*self.tree.get_children())
+        self._set_active(None)
+        self.table.setRowCount(0)
         self.rows = {}
         self.versions = {}
-        self._set_active(None)
-        for index, row in enumerate(entry["rows"]):
-            self.rows[index] = row
+        self.cell_cache = {}
+        self.flash_tokens = {}
+        self.table.setRowCount(len(entry["rows"]))
+        for index, row_data in enumerate(entry["rows"]):
+            self.rows[index] = row_data
             self.versions[index] = 0
-            self.tree.insert("", "end", iid=str(index))
-            self._update_row(index, row)
+            self._set_row(index, row_data)
         self._refresh_preview()
         self._set_status(f"已载入历史记录：{entry['time']}")
         self._update_buttons()
 
     def _delete_history(self):
-        selection = self.history_list.curselection()
-        if not selection:
+        if self.busy:
+            return
+        row = self.history_list.currentRow()
+        if row < 0:
             return
         entries = history.load()
-        del entries[selection[0]]
+        if row >= len(entries):
+            return
+        del entries[row]
         history.save(entries)
         self._reload_history()
+        self._set_status("已删除所选历史记录")
 
     def _clear_history(self):
-        if messagebox.askyesno("清空历史", "确定清空全部查询历史吗？"):
+        if self.busy:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("清空历史")
+        box.setText("确定清空全部查询历史吗？")
+        confirm = box.addButton("清空", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is confirm:
             history.save([])
             self._reload_history()
+            self._set_status("查询历史已清空")
 
-    # 事件轮询 ------------------------------------------------------------
-    def _poll(self):
+    # 窗口 ----------------------------------------------------------------
+    @staticmethod
+    def _apply_dark_titlebar(widget):
         try:
-            while True:
-                event = self.events.get_nowait()
-                kind = event[0]
-                if kind == "ocr":
-                    self._on_ocr(event[1])
-                elif kind == "ocr_update":
-                    self._on_ocr_update(event[1], event[2])
-                elif kind == "ocr_error":
-                    self.busy = False
-                    self.recognizing = False
-                    self._set_status(f"识别失败：{event[1]}（可重新导入截图再试）", error=True)
-                    self._update_buttons()
-                elif kind == "progress":
-                    self._on_progress(event[1], event[2], event[3])
-                elif kind == "active":
-                    self._on_active(event[1], event[2])
-                elif kind == "inactive":
-                    self._on_inactive(event[1], event[2])
-                elif kind == "row":
-                    self._on_row(event[1], event[2], event[3])
-                elif kind == "idle":
-                    self._on_idle()
-        except queue.Empty:
+            hwnd = int(widget.winId())
+            value = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), 4)
+        except (AttributeError, OSError):
             pass
-        self.after(100, self._poll)
 
-    def _on_close(self):
+    def closeEvent(self, event):
         self.stop_event.set()
-        self.destroy()
+        event.accept()
 
 
 def main():
-    setup_dpi()
-    App().mainloop()
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setFont(QFont("Microsoft YaHei UI", 10))
+    app.setStyleSheet(STYLE)
+    app.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mingyu.DakanuQuery")
+    except (AttributeError, OSError):
+        pass
+    window = MainWindow()
+    window.show()
+    window._apply_dark_titlebar(window)
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

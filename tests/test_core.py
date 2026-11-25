@@ -5,6 +5,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import dakanu_api  # noqa: E402
+import llm_ocr  # noqa: E402
 import recognizer  # noqa: E402
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "sample_scoreboard_clean.webp")
@@ -93,6 +94,29 @@ class ShareTextTest(unittest.TestCase):
                 "｜回合伤害 200.0｜场次 8｜胜率 37.5%｜隐私保护：否｜最高段位 至纯物质 I｜本赛季 至纯物质 I",
             ],
         )
+
+
+class CleanNameTest(unittest.TestCase):
+    def test_whitespace_removed(self):
+        self.assertEqual(recognizer.clean_name("Starry 丶 梦"), "Starry丶梦")
+        self.assertEqual(recognizer.clean_name("A　B\tC"), "ABC")
+
+    def test_similar_chars_fixed(self):
+        self.assertEqual(recognizer.clean_name("明雨ゝMY"), "明雨丶MY")
+        self.assertEqual(recognizer.clean_name("о菲比啾比о"), "o菲比啾比o")
+
+
+class LlmParseTest(unittest.TestCase):
+    def test_numbered_lines(self):
+        self.assertEqual(llm_ocr.parse_names("1. 明雨MY\n2、想吃小馄饨\n3) 喵呜ww"),
+                         ["明雨MY", "想吃小馄饨", "喵呜ww"])
+
+    def test_json_array_with_blank_slot(self):
+        self.assertEqual(llm_ocr.parse_names('["明 雨 MY", "", "喵呜ww"]'),
+                         ["明雨MY", "", "喵呜ww"])
+
+    def test_trailing_blanks_trimmed(self):
+        self.assertEqual(llm_ocr.parse_names("明雨MY\n\n\n"), ["明雨MY"])
 
 
 class RecognizerTest(unittest.TestCase):

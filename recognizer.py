@@ -33,6 +33,14 @@ def _clean(text):
     return NOISE_PREFIX.sub("", text.replace(" ", "")).strip()
 
 
+NAME_FIXES = str.maketrans({"ゝ": "丶", "о": "o"})
+
+
+def clean_name(text):
+    """去掉游戏名中的空白，并修正常见的形近字符误识别（ゝ→丶、о→o）。"""
+    return "".join(text.split()).translate(NAME_FIXES)
+
+
 def _kd_rows(img):
     result, _ = _ocr()(np.array(img))
     rows = []
@@ -75,7 +83,7 @@ def _read_cell(img, box, scale, enhance):
         if cleaned and not cleaned.isdigit():
             pieces.append((piece_box[0][0], cleaned))
     pieces.sort()
-    return "".join(piece for _, piece in pieces)
+    return clean_name("".join(piece for _, piece in pieces))
 
 
 def recognize(source, on_update=None):
@@ -102,4 +110,4 @@ def recognize(source, on_update=None):
                     on_update(list(names), index)
     if not any(names):
         raise RuntimeError("没有从截图里识别到玩家名，请确认截图包含完整对战报告")
-    return names
+    return [clean_name(name) for name in names]
