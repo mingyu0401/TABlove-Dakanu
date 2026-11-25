@@ -1,0 +1,4 @@
+Pillow
+numpy
+rapidocr_onnxruntime
+pyinstaller

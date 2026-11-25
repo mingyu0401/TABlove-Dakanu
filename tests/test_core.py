@@ -1,0 +1,112 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import dakanu_api  # noqa: E402
+import recognizer  # noqa: E402
+
+SAMPLE = os.path.join(os.path.dirname(__file__), "sample_scoreboard_clean.webp")
+SAMPLE_SMALL = os.path.join(os.path.dirname(__file__), "sample_scoreboard_blue_top.webp")
+EXPECTED_NAMES = [
+    "伊蕾娜elaina",
+    "是皓子呀",
+    "想吃小馄饨",
+    "朔云",
+    "是暮取冥呀",
+    "原神高手白墨的喷",
+    "超级可爱小绘",
+    "与花相识",
+    "好女孩四季夏目",
+    "雪香来",
+]
+SMALL_EXPECTED = [
+    "Starry丶梦", "梦屿days", "o菲比啾比o", "樱泪", "冉易丶",
+    "kiriOwO", "星期2", "喵呜ww", "Dantalion", "山海天地之间",
+]
+
+
+class TierLabelTest(unittest.TestCase):
+    def test_divisions(self):
+        self.assertEqual(dakanu_api.tier_label(22), "束缚电子 II")
+        self.assertEqual(dakanu_api.tier_label(25), "禁闭夸克 IV")
+        self.assertEqual(dakanu_api.tier_label(1), "至纯物质 III")
+
+    def test_tiers_without_division(self):
+        self.assertEqual(dakanu_api.tier_label(29), "无限超弦")
+        self.assertEqual(dakanu_api.tier_label(30), "奇点")
+
+    def test_unranked(self):
+        self.assertEqual(dakanu_api.tier_label(None), "未定级")
+        self.assertEqual(dakanu_api.tier_label(0), "未定级")
+
+
+class ToRowTest(unittest.TestCase):
+    def test_best_falls_back_to_current_segment(self):
+        data = {
+            "profile": {
+                "player": {"id": "50792260", "nickname": "想吃小馄饨", "level": 85, "privacyStatus": "open"},
+                "rank": {"segment": 25, "topSegment": None, "historicalSegment": None},
+                "summary": {"rounds": 38, "roundAveDamage": 221.2, "kd": 1.2925, "winRate": 0.5321},
+            }
+        }
+        row = dakanu_api.to_row("想吃小馄饨", data)
+        self.assertEqual(row["best"], "禁闭夸克 IV")
+        self.assertEqual(row["season_best"], "禁闭夸克 IV")
+        self.assertEqual(row["kd"], 1.29)
+        self.assertEqual(row["win_rate"], 53.2)
+
+
+class PrivacyLabelTest(unittest.TestCase):
+    def test_values(self):
+        self.assertEqual(dakanu_api.privacy_label("open"), "否")
+        self.assertEqual(dakanu_api.privacy_label("hidden"), "是")
+        self.assertEqual(dakanu_api.privacy_label("unavailable"), "未知")
+
+
+class ShareTextTest(unittest.TestCase):
+    def test_ok_and_failed_rows(self):
+        rows = [
+            {
+                "name": "想吃小馄饨", "uid": "50792260", "level": 85, "kd": 1.29,
+                "round_damage": 232.2, "rounds": 15, "win_rate": 53.3, "privacy": "否",
+                "best": "自由中子 I", "season_best": "未定级", "error": None,
+            },
+            {"name": "雪香来", "error": "游戏查询服务超时"},
+            {
+                "name": "冉易丶", "uid": "3964302", "level": 30, "kd": 1.0,
+                "round_damage": 200.0, "rounds": 8, "win_rate": 37.5, "privacy": "否",
+                "best": "至纯物质 I", "season_best": "至纯物质 I",
+                "note": "按「冉易」近似匹配到「冉易丶」", "error": None,
+            },
+        ]
+        text = dakanu_api.build_share_text(rows, "2026-11-25 14:05")
+        self.assertEqual(
+            text.splitlines(),
+            [
+                "【对战数据 2026-11-25 14:05】",
+                "1. 想吃小馄饨｜UID 50792260｜等级 85｜KD 1.29｜回合伤害 232.2｜场次 15｜胜率 53.3%"
+                "｜隐私保护：否｜最高段位 自由中子 I｜本赛季 未定级",
+                "2. 雪香来｜查询失败：游戏查询服务超时",
+                "3. 冉易丶（按「冉易」近似匹配到「冉易丶」）｜UID 3964302｜等级 30｜KD 1.0"
+                "｜回合伤害 200.0｜场次 8｜胜率 37.5%｜隐私保护：否｜最高段位 至纯物质 I｜本赛季 至纯物质 I",
+            ],
+        )
+
+
+class RecognizerTest(unittest.TestCase):
+    def test_sample_screenshot(self):
+        self.assertEqual(recognizer.recognize(SAMPLE), EXPECTED_NAMES)
+
+    def test_other_layout_rows_are_found(self):
+        # 1280x720、蓝队在上方的另一套布局：行定位必须找到 10 行，常见名字要能正确识别
+        # 小图混合中英文名 OCR 有误差，靠查询时的“近似匹配”兜底，这里只要求行定位和部分名字可靠
+        names = recognizer.recognize(SAMPLE_SMALL)
+        self.assertEqual(len(names), 10)
+        self.assertGreaterEqual(sum(1 for name in names if name in SMALL_EXPECTED), 3)
+        self.assertIn("山海天地之间", names)
+
+
+if __name__ == "__main__":
+    unittest.main()

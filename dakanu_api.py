@@ -1,0 +1,303 @@
+"""dakanu.com 战绩查询：游戏名 → UID，再拉取战绩摘要。
+
+连接方式参考 CSAHuan/dsh-klbq 的实测结论：直连域名会在 TLS 握手阶段被重置，
+改为「连 IP + 不带 SNI + Host 头指明站点」。站点两个 IP 的响应速度差好几倍，
+所以每次请求同时发给所有 IP，谁先返回用谁。这条通道只取公开战绩，不发送任何凭据。
+"""
+import http.client
+import json
+import socket
+import ssl
+import threading
+import time
+from urllib.parse import quote
+
+BASE = "https://www.dakanu.com"
+HOST = "www.dakanu.com"
+FALLBACK_IPS = ["43.169.14.133", "43.169.13.133"]
+HEADERS = {
+    "Host": HOST,
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Accept-Encoding": "identity",
+}
+REQUEST_TIMEOUT = 30
+IP_CACHE_SECONDS = 600
+
+_SSL = ssl.create_default_context()
+_SSL.check_hostname = False
+_SSL.verify_mode = ssl.CERT_NONE
+_ip_cache = {"at": 0.0, "ips": []}
+ID_INTERVAL = 5.0  # 两个 ID 之间至少间隔（秒）
+POLL_INTERVAL = 3.0  # 服务器刷新数据时的轮询间隔
+POLL_TIMEOUT = 90.0
+RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+
+# (起始段位, 结束段位, 名称, 小段位)，与网站段位表一致
+TIERS = [
+    (1, 3, "至纯物质", ["III", "II", "I"]),
+    (4, 6, "升格分子", ["III", "II", "I"]),
+    (7, 10, "虚空原子", ["IV", "III", "II", "I"]),
+    (11, 14, "聚变质子", ["IV", "III", "II", "I"]),
+    (15, 18, "自由中子", ["IV", "III", "II", "I"]),
+    (19, 23, "束缚电子", ["V", "IV", "III", "II", "I"]),
+    (24, 28, "禁闭夸克", ["V", "IV", "III", "II", "I"]),
+    (29, 29, "无限超弦", []),
+    (30, 30, "奇点", []),
+]
+
+
+class QueryError(Exception):
+    def __init__(self, message, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class NetworkError(Exception):
+    pass
+
+
+class Response:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.text = body.decode("utf-8", "replace")
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def _site_ips():
+    now = time.monotonic()
+    if _ip_cache["ips"] and now - _ip_cache["at"] < IP_CACHE_SECONDS:
+        return _ip_cache["ips"]
+    try:
+        ips = sorted({item[4][0] for item in socket.getaddrinfo(HOST, 443, socket.AF_INET)})
+    except OSError:
+        ips = []
+    if not ips:
+        ips = FALLBACK_IPS
+    _ip_cache.update(at=now, ips=ips)
+    return ips
+
+
+def _request_once(ip, method, path, timeout):
+    connection = http.client.HTTPSConnection(ip, 443, timeout=timeout, context=_SSL)
+    try:
+        connection.request(method, path, headers=HEADERS)
+        response = connection.getresponse()
+        return response.status, response.read()
+    finally:
+        connection.close()
+
+
+class Client:
+    def __init__(self, timeout=REQUEST_TIMEOUT):
+        self.timeout = timeout
+        self._search_cache = {}
+
+    def close(self):
+        self._search_cache.clear()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def _request(self, method, path, timeout=None):
+        timeout = timeout or self.timeout
+        ips = _site_ips()
+        done = threading.Event()
+        box = {}
+        errors = []
+
+        def worker(ip):
+            try:
+                status, body = _request_once(ip, method, path, timeout)
+            except Exception as error:  # 连接被重置、超时等
+                errors.append(error)
+                return
+            if done.is_set():
+                return
+            if status < 500:
+                box.update(status=status, body=body)
+                done.set()
+            else:
+                box.setdefault("fallback", (status, body))
+
+        threads = [threading.Thread(target=worker, args=(ip,), daemon=True) for ip in ips]
+        for thread in threads:
+            thread.start()
+        done.wait(timeout + 5)
+        if "status" in box:
+            return Response(box["status"], box["body"])
+        if "fallback" in box:
+            return Response(*box["fallback"])
+        raise NetworkError(str(errors[-1]) if errors else "请求失败")
+
+    def get(self, path, timeout=None):
+        if path.startswith("/api/search/players"):
+            cached = self._search_cache.get(path)
+            if cached and time.monotonic() - cached[0] < 600:
+                return cached[1]
+            response = self._request("GET", path, timeout)
+            if response.status_code == 200:
+                self._search_cache[path] = (time.monotonic(), response)
+            return response
+        return self._request("GET", path, timeout)
+
+    def post(self, path, timeout=None):
+        return self._request("POST", path, timeout)
+
+
+def tier_label(segment):
+    if segment is None:
+        return "未定级"
+    for low, high, name, divisions in TIERS:
+        if low <= segment <= high:
+            return f"{name} {divisions[segment - low]}" if divisions else name
+    return "未定级"
+
+
+def privacy_label(status):
+    return {"open": "否", "hidden": "是"}.get(status, "未知")
+
+
+def _error_text(response):
+    try:
+        return response.json().get("error") or f"HTTP {response.status_code}"
+    except ValueError:
+        return f"HTTP {response.status_code}"
+
+
+def resolve_uid(client, name):
+    """返回 (uid, 近似说明)。没有精确同名时退回最接近的搜索结果并在说明里注明。"""
+    if name.isdigit():
+        return name, None
+    response = client.get(f"/api/search/players?q={quote(name)}")
+    if response.status_code != 200:
+        raise QueryError(_error_text(response), retryable=response.status_code in RETRYABLE_STATUS)
+    suggestions = response.json().get("suggestions", [])
+    exact = [item for item in suggestions if item.get("exact") and item.get("nickname") == name]
+    if len(exact) == 1:
+        return exact[0]["playerId"], None
+    if len(exact) > 1:
+        raise QueryError("存在多个同名玩家，请改填 UID")
+    same_ignoring_case = [
+        item for item in suggestions
+        if (item.get("nickname") or "").lower() == name.lower()
+    ]
+    if same_ignoring_case:
+        return same_ignoring_case[0]["playerId"], None
+    if suggestions:
+        top = suggestions[0]
+        return top["playerId"], f"按「{name}」近似匹配到「{top['nickname']}」"
+    raise QueryError("未找到同名玩家")
+
+
+def fetch_cache(client, uid):
+    """已有缓存返回战绩 JSON，没有缓存（204）返回 None。"""
+    response = client.get(f"{BASE}/api/summoner/{uid}/cache")
+    if response.status_code == 204:
+        return None
+    if response.status_code != 200:
+        raise QueryError(_error_text(response), retryable=response.status_code in RETRYABLE_STATUS)
+    data = response.json()
+    if not data.get("ok"):
+        raise QueryError(data.get("error") or "查询失败", retryable=True)
+    return data
+
+
+def query_player(client, uid, name, progress):
+    data = fetch_cache(client, uid)
+    if data is not None:
+        return data
+
+    progress("服务器刷新中")
+    response = client.post(f"/api/summoner/{uid}/refresh?nickname={quote(name)}")
+    if response.status_code not in (200, 202):
+        raise QueryError(_error_text(response),
+                         retryable=response.status_code in RETRYABLE_STATUS)
+
+    started = time.monotonic()
+    deadline = started + POLL_TIMEOUT
+    while True:
+        time.sleep(POLL_INTERVAL)
+        data = fetch_cache(client, uid)
+        if data is not None:
+            return data
+        status = client.get(f"/api/summoner/{uid}/refresh?nickname={quote(name)}")
+        job = status.json().get("job") or {}
+        if job.get("state") == "failed":
+            # 上游刷新失败通常要过一阵才能再查，交给“重试失败项”，不在这里空等
+            raise QueryError((job.get("error") or {}).get("message") or "刷新失败，请稍后重试")
+        if time.monotonic() > deadline:
+            raise QueryError("服务器刷新超时，请稍后点“重试失败项”")
+        progress(f"服务器刷新中 {int(time.monotonic() - started)}s")
+
+
+def _highest(*segments):
+    known = [segment for segment in segments if segment is not None]
+    return max(known) if known else None
+
+
+def _season_text(season):
+    """历史最高所在赛季：接口给数字（如 17 → S17，即 26SP4）。"""
+    if isinstance(season, int) and season > 0:
+        return f"S{season}"
+    return None
+
+
+def to_row(name, data, note=None):
+    player = data["profile"]["player"]
+    rank = data["profile"]["rank"]
+    summary = data["profile"]["summary"]
+    round_damage = summary.get("roundAveDamage")
+    # 接口里历史/赛季最高字段偶尔为空，回退到当前段位
+    season = _highest(rank.get("topSegment"), rank.get("segment"))
+    best = _highest(rank.get("historicalSegment"), season)
+    kd = summary.get("kd")
+    win_rate = summary.get("winRate")
+    # 奇点（segment 30）有全服名次，带上“S几 第几名”
+    best_label = tier_label(best)
+    pos = rank.get("historicalSegmentPos")
+    if best == 30 and pos:
+        best_label = f"{best_label} {_season_text(rank.get('historicalSegmentSeason')) or ''}第{pos}名".strip()
+    return {
+        "name": player.get("nickname") or name,
+        "uid": player["id"],
+        "level": player.get("level"),
+        "kd": round(kd, 2) if kd is not None else None,
+        "round_damage": round(round_damage, 1) if round_damage is not None else None,
+        "rounds": summary.get("rounds"),
+        "win_rate": round(win_rate * 100, 1) if win_rate is not None else None,
+        "privacy": privacy_label(player.get("privacyStatus")),
+        "best": best_label,
+        "season_best": tier_label(season),
+        "note": note,
+        "error": None,
+    }
+
+
+def build_share_text(rows, time_text):
+    lines = [f"【对战数据 {time_text}】"]
+    for index, row in enumerate(rows, start=1):
+        if row.get("error"):
+            lines.append(f"{index}. {row['name']}｜查询失败：{row['error']}")
+            continue
+        damage = row["round_damage"] if row["round_damage"] is not None else "-"
+        win_rate = row.get("win_rate")
+        win_text = f"{win_rate}%" if win_rate is not None else "-"
+        note = f"（{row['note']}）" if row.get("note") else ""
+        lines.append(
+            f"{index}. {row['name']}{note}｜UID {row['uid']}｜等级 {row['level']}"
+            f"｜KD {row.get('kd', '-')}｜回合伤害 {damage}｜场次 {row.get('rounds', '-')}"
+            f"｜胜率 {win_text}"
+            f"｜隐私保护：{row['privacy']}｜最高段位 {row['best']}｜本赛季 {row['season_best']}"
+        )
+    return "\n".join(lines)
+
+
+def new_client():
+    return Client()
