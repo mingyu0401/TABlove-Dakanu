@@ -151,6 +151,11 @@ QPushButton[kind="ghost"] { background: transparent; border: 0; color: $link;
                             min-height: 28px; padding: 0 8px; }
 QPushButton[kind="ghost"]:hover { background: $ghost_hover; border-radius: 5px; }
 QPushButton[kind="ghost"]:disabled { color: $disabled_text; background: transparent; }
+QPushButton[kind="symbol"] { background: $button_bg; color: $text; border: 1px solid $card_border;
+                             border-radius: 6px; padding: 0; min-height: 24px; font-size: 15px; }
+QPushButton[kind="symbol"]:hover { background: $button_hover; border-color: $accent; color: $title; }
+QPushButton[kind="symbol"]:disabled { color: $disabled_text; background: $disabled_bg;
+                                      border-color: $card_border; }
 QPushButton[kind="danger"] { color: $danger; }
 QPushButton[kind="danger"]:disabled { color: $disabled_text; }
 QPushButton[kind="icon"] { background: transparent; border: 0; padding: 0;

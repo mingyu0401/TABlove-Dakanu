@@ -33,12 +33,25 @@ def _clean(text):
     return NOISE_PREFIX.sub("", text.replace(" ", "")).strip()
 
 
-NAME_FIXES = str.maketrans({"ゝ": "丶", "о": "o"})
+BASE_FIXES = {"ゝ": "丶", "о": "o"}
+_fix_table = str.maketrans(BASE_FIXES)
+
+
+def set_custom_fixes(fixes):
+    """设置用户自定义的单字符修正规则，同字符会覆盖内置规则。"""
+    global _fix_table
+    custom = {}
+    if isinstance(fixes, dict):
+        for source, target in fixes.items():
+            if isinstance(source, str) and isinstance(target, str):
+                if len(source) == 1 and len(target) == 1:
+                    custom[source] = target
+    _fix_table = str.maketrans({**BASE_FIXES, **custom})
 
 
 def clean_name(text):
-    """去掉游戏名中的空白，并修正常见的形近字符误识别（ゝ→丶、о→o）。"""
-    return "".join(text.split()).translate(NAME_FIXES)
+    """去掉游戏名中的空白，并修正形近字符误识别（内置 ゝ→丶、о→o，可自定义）。"""
+    return "".join(text.split()).translate(_fix_table)
 
 
 def _kd_rows(img):

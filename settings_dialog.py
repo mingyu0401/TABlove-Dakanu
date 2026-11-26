@@ -7,8 +7,8 @@ from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout,
-    QWidget,
+    QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 import cursor_theme
@@ -179,7 +179,7 @@ class SettingsDialog(QDialog):
         return page
 
     def _general_page(self):
-        page, layout = self._page("通用", "窗口行为和本地数据。")
+        page, layout = self._page("通用", "窗口行为、本地数据和 OCR 修正。")
         card, card_layout = self._card()
         card_layout.addWidget(self._section("窗口"))
         self.tray_box = QCheckBox("最小化到托盘")
@@ -206,6 +206,44 @@ class SettingsDialog(QDialog):
         open_btn = _button("打开存储目录", "ghost")
         open_btn.clicked.connect(self._open_data_folder)
         card_layout.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(card)
+
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("OCR 近似修正"))
+        hint = QLabel("识别出的名字会按这里的规则替换字符，例如把「、」修正为「丶」。"
+                      "每条规则只替换一个字符，自定义规则会覆盖同字符的内置规则。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        card_layout.addWidget(hint)
+
+        self.fix_list = QListWidget()
+        self.fix_list.setMaximumHeight(104)
+        self.fix_list.itemSelectionChanged.connect(self._update_fix_buttons)
+        card_layout.addWidget(self.fix_list)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.fix_from = self._field("原字符，如 、")
+        self.fix_from.setMaxLength(1)
+        self.fix_to = self._field("修正为，如 丶")
+        self.fix_to.setMaxLength(1)
+        add_btn = _button("添加")
+        add_btn.clicked.connect(self._add_fix)
+        row.addWidget(self.fix_from, 1)
+        row.addWidget(QLabel("→"))
+        row.addWidget(self.fix_to, 1)
+        row.addWidget(add_btn)
+        card_layout.addLayout(row)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.fix_delete_btn = _button("删除选中", "danger")
+        self.fix_delete_btn.clicked.connect(self._delete_fix)
+        self.fix_hint = QLabel("内置：ゝ→丶，о→o")
+        self.fix_hint.setObjectName("hint")
+        buttons.addWidget(self.fix_delete_btn)
+        buttons.addWidget(self.fix_hint, 1)
+        card_layout.addLayout(buttons)
         layout.addWidget(card)
         layout.addStretch(1)
         return page
@@ -389,11 +427,57 @@ class SettingsDialog(QDialog):
         self.key_edit.setText(config["api_key"])
         self.model_edit.setText(config["model"])
         self.tray_box.setChecked(config["minimize_to_tray"])
+        self._ocr_fixes = dict(config["ocr_fixes"])
+        self._refresh_fix_list()
         self._mode = config["theme_mode"]
         self._accent = config["accent"]
         self.mode_cards.set_mode(self._mode)
         self.swatches.set_accent(self._accent)
         self._pal = theme.palette(self._mode, self._accent)
+
+    def _refresh_fix_list(self):
+        self.fix_list.blockSignals(True)
+        self.fix_list.clear()
+        for source, target in self._ocr_fixes.items():
+            item = QListWidgetItem(f"{source}  →  {target}")
+            item.setData(Qt.ItemDataRole.UserRole, source)
+            self.fix_list.addItem(item)
+        self.fix_list.blockSignals(False)
+        self._update_fix_buttons()
+
+    def _update_fix_buttons(self):
+        if hasattr(self, "fix_delete_btn"):
+            self.fix_delete_btn.setEnabled(self.fix_list.currentItem() is not None)
+
+    def _add_fix(self):
+        source = self.fix_from.text()
+        target = self.fix_to.text()
+        if not source or not target:
+            self.fix_hint.setText("请填写原字符和修正后的字符")
+            return
+        if source == target:
+            self.fix_hint.setText("原字符和修正字符不能相同")
+            return
+        self._ocr_fixes[source] = target
+        self.fix_from.clear()
+        self.fix_to.clear()
+        self.fix_hint.setText(f"已添加 {source}→{target}，保存后生效")
+        self._refresh_fix_list()
+        for index in range(self.fix_list.count()):
+            item = self.fix_list.item(index)
+            if item.data(Qt.ItemDataRole.UserRole) == source:
+                self.fix_list.setCurrentRow(index)
+                break
+
+    def _delete_fix(self):
+        item = self.fix_list.currentItem()
+        if item is None:
+            self.fix_hint.setText("请先选中要删除的规则")
+            return
+        source = item.data(Qt.ItemDataRole.UserRole)
+        self._ocr_fixes.pop(source, None)
+        self.fix_hint.setText("已删除，保存后生效")
+        self._refresh_fix_list()
 
     def _current(self):
         return {
@@ -403,6 +487,7 @@ class SettingsDialog(QDialog):
             "minimize_to_tray": self.tray_box.isChecked(),
             "theme_mode": self.mode_cards.mode(),
             "accent": self.swatches.accent(),
+            "ocr_fixes": dict(self._ocr_fixes),
         }
 
     def _system_scheme_changed(self, *_):
@@ -569,6 +654,9 @@ class SettingsDialog(QDialog):
         self.key_edit.setText("")
         self.model_edit.setText(config["model"])
         self.tray_box.setChecked(False)
+        self._ocr_fixes = dict(config["ocr_fixes"])
+        self._refresh_fix_list()
+        self.fix_hint.setText("内置：ゝ→丶，о→o")
         self.model_list.hide()
         self.mode_cards.set_mode(config["theme_mode"])
         self.swatches.set_accent(config["accent"])

@@ -52,7 +52,9 @@ COLUMNS = [
 NAME_COL = 1
 UID_COL = 2
 STATUS_COL = 11
-RETRY_WAITS = (5, 10, 15)  # 单个玩家失败后的自动重试间隔，长度即重试次数
+RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
+QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
+ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬")
 
 
 def _text(value):
@@ -98,11 +100,14 @@ class MainWindow(QMainWindow):
         self.entries = []
         self.cell_cache = {}
         self.flash_tokens = {}
-        self.active_index = None
+        self.active_indices = set()
+        self.active_versions = {}
+        self.active_frames = {}
         self.active_phase = 0
         self._updating = False
         self.ocr_token = 0
         config = settings.load()
+        recognizer.set_custom_fixes(config.get("ocr_fixes"))
         self.minimize_to_tray = config["minimize_to_tray"]
         self.theme_mode = config["theme_mode"]
         self.accent = config["accent"]
@@ -134,8 +139,11 @@ class MainWindow(QMainWindow):
         self.active_timer = QTimer(self)
         self.active_timer.setInterval(90)
         self.active_timer.timeout.connect(self._active_tick)
+        self._start_lock = threading.Lock()
+        self._next_start = 0.0
 
-        threading.Thread(target=self._query_worker, daemon=True).start()
+        for _ in range(QUERY_WORKERS):
+            threading.Thread(target=self._query_worker, daemon=True).start()
 
     # 界面搭建 ------------------------------------------------------------
     def _button(self, text, kind=None):
@@ -313,14 +321,6 @@ class MainWindow(QMainWindow):
         self.add_btn.clicked.connect(self._add_row)
         layout.addWidget(self.add_btn)
 
-        # 查询中的行：叠在行边缘的炫彩描边
-        self.active_frame = QFrame(self.table.viewport())
-        self.active_frame.setObjectName("activeRow")
-        self.active_frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.active_frame.setStyleSheet(
-            "QFrame#activeRow { border: 2px solid %s; border-radius: 6px;"
-            " background: transparent; }" % self.p["accent"])
-        self.active_frame.hide()
         return card
 
     def _preview_card(self):
@@ -338,6 +338,23 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         head.addWidget(self.copy_btn)
         layout.addLayout(head)
+        symbols = QHBoxLayout()
+        symbols.setSpacing(4)
+        symbol_hint = QLabel("常用 ID 符号（点击插入）")
+        symbol_hint.setObjectName("hint")
+        symbols.addWidget(symbol_hint)
+        self.symbol_buttons = []
+        for symbol in ID_SYMBOLS:
+            button = self._button(symbol, "symbol")
+            button.setFixedSize(30, 26)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setToolTip(f"插入「{symbol}」到正在编辑的游戏名")
+            button.clicked.connect(
+                lambda _=False, value=symbol: self._insert_id_symbol(value))
+            symbols.addWidget(button)
+            self.symbol_buttons.append(button)
+        symbols.addStretch(1)
+        layout.addLayout(symbols)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setFixedHeight(88)
@@ -416,6 +433,8 @@ class MainWindow(QMainWindow):
         self.add_btn.setEnabled(idle)
         self.delete_history_btn.setEnabled(idle)
         self.clear_history_btn.setEnabled(idle)
+        for button in getattr(self, "symbol_buttons", []):
+            button.setEnabled(idle)
         self.llm_box.setEnabled(not self.recognizing)
 
     def _notice_title(self):
@@ -623,54 +642,84 @@ class MainWindow(QMainWindow):
             if item is not None:
                 item.setData(Qt.ItemDataRole.BackgroundRole, None)
 
+    def _clear_active(self):
+        for frame in self.active_frames.values():
+            frame.hide()
+            frame.deleteLater()
+        self.active_frames.clear()
+        self.active_indices.clear()
+        self.active_versions.clear()
+        if hasattr(self, "active_timer"):
+            self.active_timer.stop()
+
     def _set_active(self, index):
-        self.active_index = index
-        if index is None:
-            if hasattr(self, "active_timer"):
-                self.active_timer.stop()
-            self.active_frame.hide()
-            return
+        self._clear_active()
+        if index is not None:
+            self._add_active(index, self.versions.get(index, 0))
+
+    def _add_active(self, index, version):
         if index >= self.table.rowCount():
-            self.active_index = None
-            self.active_frame.hide()
             return
+        self.active_indices.add(index)
+        self.active_versions[index] = version
+        frame = self.active_frames.get(index)
+        if frame is None:
+            frame = QFrame(self.table.viewport())
+            frame.setObjectName("activeRow")
+            frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.active_frames[index] = frame
         self._position_active()
-        self.active_frame.show()
-        self.active_frame.raise_()
+        frame.show()
+        frame.raise_()
         if not self.active_timer.isActive():
             self.active_timer.start()
 
-    def _active_tick(self):
-        if self.active_index is None:
+    def _remove_active(self, index, version=None):
+        if version is not None and self.active_versions.get(index) != version:
+            return
+        self.active_indices.discard(index)
+        self.active_versions.pop(index, None)
+        frame = self.active_frames.pop(index, None)
+        if frame is not None:
+            frame.hide()
+            frame.deleteLater()
+        if not self.active_indices and hasattr(self, "active_timer"):
             self.active_timer.stop()
-            self.active_frame.hide()
+        else:
+            self._position_active()
+
+    def _active_tick(self):
+        if not self.active_indices:
+            self.active_timer.stop()
+            for frame in self.active_frames.values():
+                frame.hide()
             return
         self.active_phase = (self.active_phase + 12) % 360
         red, green, blue = colorsys.hsv_to_rgb(self.active_phase / 360.0, 0.75, 1.0)
         color = f"#{int(red * 255):02x}{int(green * 255):02x}{int(blue * 255):02x}"
-        self.active_frame.setStyleSheet(
-            f"QFrame#activeRow {{ border: 2px solid {color}; border-radius: 6px; background: transparent; }}")
+        for frame in self.active_frames.values():
+            frame.setStyleSheet(
+                f"QFrame#activeRow {{ border: 2px solid {color}; border-radius: 6px;"
+                f" background: transparent; }}")
         self._position_active()
 
     def _position_active(self, *_):
-        if self.active_index is None:
-            return
-        index = self.active_index
-        if index >= self.table.rowCount():
-            self.active_frame.hide()
-            return
-        item = self.table.item(index, 0)
-        if item is None:
-            self.active_frame.hide()
-            return
-        rect = self.table.visualItemRect(item)
-        viewport = self.table.viewport()
-        if not rect.isValid() or rect.bottom() < 0 or rect.top() > viewport.height():
-            self.active_frame.hide()
-            return
-        self.active_frame.setGeometry(0, rect.top(), max(0, viewport.width() - 1), rect.height())
-        self.active_frame.show()
-        self.active_frame.raise_()
+        for index, frame in list(self.active_frames.items()):
+            if index >= self.table.rowCount():
+                frame.hide()
+                continue
+            item = self.table.item(index, 0)
+            if item is None:
+                frame.hide()
+                continue
+            rect = self.table.visualItemRect(item)
+            viewport = self.table.viewport()
+            if not rect.isValid() or rect.bottom() < 0 or rect.top() > viewport.height():
+                frame.hide()
+                continue
+            frame.setGeometry(0, rect.top(), max(0, viewport.width() - 1), rect.height())
+            frame.show()
+            frame.raise_()
 
     # 单元格编辑 ----------------------------------------------------------
     def _on_cell_clicked(self, row, col):
@@ -684,6 +733,39 @@ class MainWindow(QMainWindow):
         widget = QApplication.focusWidget()
         if isinstance(widget, QLineEdit):
             widget.selectAll()
+
+    def _table_editor(self):
+        widget = QApplication.focusWidget()
+        if isinstance(widget, QLineEdit) and self.table.isAncestorOf(widget):
+            return widget
+        return None
+
+    def _insert_id_symbol(self, symbol):
+        if self.busy or self.recognizing:
+            return
+        editor = self._table_editor()
+        if editor is not None:
+            if self.table.currentColumn() == UID_COL:
+                self._set_status("UID 只能填数字，符号请插入游戏名", error=True)
+                return
+            editor.insert(symbol)
+            return
+        index = self.table.currentRow()
+        if index < 0:
+            self._set_status("请先选中一行，再点击符号", error=True)
+            return
+        self.table.setFocus()
+        self.table.setCurrentCell(index, NAME_COL)
+        self.table.edit(self.table.model().index(index, NAME_COL))
+        QTimer.singleShot(0, lambda: self._insert_at_editor_end(symbol))
+
+    def _insert_at_editor_end(self, symbol):
+        editor = self._table_editor()
+        if editor is None:
+            return
+        editor.deselect()
+        editor.setCursorPosition(len(editor.text()))
+        editor.insert(symbol)
 
     def _on_item_changed(self, item):
         if self._updating or self.recognizing:
@@ -798,10 +880,10 @@ class MainWindow(QMainWindow):
                 self._flash_row(index)
             if self._cell_text(index, NAME_COL):
                 self._set_status_cell(index, "待查询")
-        self._set_status(f"识别完成：{len(found)} 个玩家，正在自动开始查询…（可单击名字或 UID 修改）")
+        self._set_status(f"识别完成：{len(found)} 个玩家，请检查并修改识别错误的名称，"
+                         f"确认后点“开始查询”")
         self._notice_title()
         self._update_buttons()
-        QTimer.singleShot(300, self._start_query)
 
     def _on_ocr_error(self, message, token):
         if token != self.ocr_token:
@@ -817,8 +899,8 @@ class MainWindow(QMainWindow):
         self.saved_this_run = False
         self._fill_table(names)
         self.preview.clear()
-        self._set_status(f"已导入 {len(names)} 个玩家，正在自动开始查询…")
-        QTimer.singleShot(300, self._start_query)
+        self._set_status(f"已导入 {len(names)} 个玩家，请检查并修改识别错误的名称，"
+                         f"确认后点“开始查询”")
         self._update_buttons()
 
     # 从文字导入 ----------------------------------------------------------
@@ -832,14 +914,14 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(12)
-        hint = QLabel("每行一个游戏名或 UID，导入后仍可单击修改")
+        hint = QLabel("每行一个游戏名或 UID；导入后请核对名称，确认后点“开始查询”")
         hint.setObjectName("hint")
         edit = QPlainTextEdit()
         edit.setPlaceholderText("例如：\n明雨MY\n8477265")
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel = self._button("取消")
-        confirm = self._button("导入并查询", "primary")
+        confirm = self._button("导入名单", "primary")
         buttons.addWidget(cancel)
         buttons.addWidget(confirm)
         layout.addWidget(hint)
@@ -936,8 +1018,8 @@ class MainWindow(QMainWindow):
             return
         cache_hint = f"，其中 {len(cached)} 个命中 12 小时内缓存、已跳过" if cached else ""
         self._set_status(f"开始查询 {self.total} 个玩家{cache_hint}，"
-                         f"每个 ID 间隔 {dakanu_api.ID_INTERVAL:.0f} 秒，"
-                         f"失败自动重试 {len(RETRY_WAITS)} 次")
+                         f"每个 ID 间隔 {dakanu_api.ID_INTERVAL:.0f} 秒、"
+                         f"同时最多 {QUERY_WORKERS} 个，失败自动重试 {len(RETRY_WAITS)} 次")
         self._update_buttons()
 
     def _enqueue(self, index, name, uid, force=False):
@@ -948,6 +1030,8 @@ class MainWindow(QMainWindow):
             self.done = 0
             self.total = 0
             self.cache_hits = 0
+            with self._start_lock:
+                self._next_start = 0.0
         self.total += 1
         self.pending += 1
         self.query_queue.put((index, name, uid, self.versions.get(index, 0),
@@ -1014,9 +1098,21 @@ class MainWindow(QMainWindow):
         self._refresh_preview()
         self._set_status(f"「{name or uid}」正在请求服务器刷新最新数据")
 
+    def _wait_turn(self, index, version, stop_event):
+        """在 2 个查询线程之间分配开始时间，保证全局每 5 秒最多开始一个 ID。"""
+        while not stop_event.is_set():
+            with self._start_lock:
+                now = time.monotonic()
+                wait = self._next_start - now
+                if wait <= 0:
+                    self._next_start = now + dakanu_api.ID_INTERVAL
+                    return True
+            self.bridge.progress.emit(index, f"等待 {math.ceil(wait)} 秒", version)
+            time.sleep(min(0.25, wait))
+        return False
+
     def _query_worker(self):
         client = dakanu_api.new_client()
-        last_start = 0.0
         while True:
             item = self.query_queue.get()
             if item is None:
@@ -1025,17 +1121,10 @@ class MainWindow(QMainWindow):
             if version != self.versions.get(index):
                 self.bridge.idle.emit(run_id)
                 continue
-            while not stop_event.is_set():
-                left = dakanu_api.ID_INTERVAL - (time.monotonic() - last_start)
-                if left <= 0:
-                    break
-                self.bridge.progress.emit(index, f"等待 {math.ceil(left)} 秒", version)
-                time.sleep(min(0.25, left))
-            if stop_event.is_set():
+            if not self._wait_turn(index, version, stop_event):
                 self.bridge.inactive.emit(index, version)
                 self.bridge.idle.emit(run_id)
                 continue
-            last_start = time.monotonic()
             self.bridge.active.emit(index, version)
             try:
                 row = self._query_one(client, index, name, uid, version, stop_event, force)
@@ -1106,10 +1195,7 @@ class MainWindow(QMainWindow):
         self.run_id += 1
         self.busy = False
         self.pending = 0
-        self.active_index = None
-        if hasattr(self, "active_timer"):
-            self.active_timer.stop()
-        self.active_frame.hide()
+        self._clear_active()
         for index in range(self.table.rowCount()):
             self.versions[index] = self.versions.get(index, 0) + 1
             if index not in self.rows and (
@@ -1122,26 +1208,30 @@ class MainWindow(QMainWindow):
                 break
         self._finish_run(stopped=True)
 
+    def _row_label(self, index):
+        return (self._cell_text(index, NAME_COL) or self._cell_text(index, UID_COL)
+                or f"第 {index + 1} 行")
+
     def _on_progress(self, index, text, version):
         if version != self.versions.get(index):
             return
         if index < self.table.rowCount():
             self._set_status_cell(index, text)
         self._notice_title()
-        self._set_status(f"已完成 {self.done}/{self.total}，当前：{text}")
+        self._set_status(f"已完成 {self.done}/{self.total} · {self._row_label(index)}：{text}")
 
     def _on_active(self, index, version):
         if version != self.versions.get(index):
             return
         if index < self.table.rowCount():
             self._set_status_cell(index, "查询中")
-        self._set_active(index)
+        self._add_active(index, version)
+        self._set_status(f"已完成 {self.done}/{self.total} · {self._row_label(index)}：查询中")
 
     def _on_inactive(self, index, version):
         if version != self.versions.get(index):
             return
-        if index == self.active_index:
-            self._set_active(None)
+        self._remove_active(index, version)
         if index < self.table.rowCount():
             status = self._cell_text(index, STATUS_COL)
             if status.startswith(("查询中", "等待")):
@@ -1154,6 +1244,8 @@ class MainWindow(QMainWindow):
         self.done += 1
         self._set_row(index, row)
         self._flash_row(index)
+        if self.busy:
+            self._set_status(f"已完成 {self.done}/{self.total}，继续查询中…")
         self._notice_title()
         self._refresh_preview()
         self._update_buttons()
@@ -1163,12 +1255,13 @@ class MainWindow(QMainWindow):
             return
         if decrement:
             self.pending = max(0, self.pending - 1)
-        if self.pending or self.active_index is not None or not self.query_queue.empty() or not self.busy:
+        if self.pending or self.active_indices or not self.query_queue.empty() or not self.busy:
             return
         self._finish_run(stopped=False)
 
     def _finish_run(self, stopped):
         self.busy = False
+        self._clear_active()
         self._notice_title()
         snapshot = self._snapshot_rows()
         if snapshot:
@@ -1295,8 +1388,8 @@ class MainWindow(QMainWindow):
             self.theme_switch.set_palette(self.p)
             if self.theme_switch.mode() != self.theme_mode:
                 self.theme_switch.set_mode(self.theme_mode)
-        if hasattr(self, "active_frame"):
-            self.active_frame.setStyleSheet(
+        for frame in getattr(self, "active_frames", {}).values():
+            frame.setStyleSheet(
                 "QFrame#activeRow { border: 2px solid %s; border-radius: 6px;"
                 " background: transparent; }" % self.p["accent"])
         if hasattr(self, "github_btn"):
@@ -1346,6 +1439,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             config = settings.load()
+            recognizer.set_custom_fixes(config.get("ocr_fixes"))
             self.minimize_to_tray = config["minimize_to_tray"]
             self.apply_theme(config["theme_mode"], config["accent"])
             self._setup_tray()

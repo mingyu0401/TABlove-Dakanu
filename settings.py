@@ -12,6 +12,18 @@ DEFAULT_THEME_MODE = "system"
 DEFAULT_ACCENT = "cyan"
 
 
+def _clean_ocr_fixes(value):
+    """OCR 近似修正规则：只接受单字符到单字符的映射。"""
+    if not isinstance(value, dict):
+        return {}
+    fixes = {}
+    for source, target in value.items():
+        if isinstance(source, str) and isinstance(target, str):
+            if len(source) == 1 and len(target) == 1:
+                fixes[source] = target
+    return fixes
+
+
 def defaults():
     return {
         "base_url": os.environ.get("DAKANU_LLM_BASE_URL", DEFAULT_BASE_URL),
@@ -20,6 +32,7 @@ def defaults():
         "minimize_to_tray": False,
         "theme_mode": DEFAULT_THEME_MODE,
         "accent": DEFAULT_ACCENT,
+        "ocr_fixes": {},
     }
 
 
@@ -41,6 +54,7 @@ def load():
         data["theme_mode"] = stored["theme_mode"]
     if isinstance(stored.get("accent"), str) and stored["accent"]:
         data["accent"] = stored["accent"]
+    data["ocr_fixes"] = _clean_ocr_fixes(stored.get("ocr_fixes"))
     return data
 
 
@@ -52,6 +66,7 @@ def save(config):
         "minimize_to_tray": bool(config.get("minimize_to_tray", False)),
         "theme_mode": str(config.get("theme_mode", DEFAULT_THEME_MODE)),
         "accent": str(config.get("accent", DEFAULT_ACCENT)),
+        "ocr_fixes": _clean_ocr_fixes(config.get("ocr_fixes")),
     }
     APP_DIR.mkdir(parents=True, exist_ok=True)
     PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

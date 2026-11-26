@@ -127,6 +127,12 @@ class ShareTextTest(unittest.TestCase):
 
 
 class CleanNameTest(unittest.TestCase):
+    def setUp(self):
+        recognizer.set_custom_fixes({})
+
+    def tearDown(self):
+        recognizer.set_custom_fixes({})
+
     def test_whitespace_removed(self):
         self.assertEqual(recognizer.clean_name("Starry 丶 梦"), "Starry丶梦")
         self.assertEqual(recognizer.clean_name("A　B\tC"), "ABC")
@@ -134,6 +140,12 @@ class CleanNameTest(unittest.TestCase):
     def test_similar_chars_fixed(self):
         self.assertEqual(recognizer.clean_name("明雨ゝMY"), "明雨丶MY")
         self.assertEqual(recognizer.clean_name("о菲比啾比о"), "o菲比啾比o")
+
+    def test_custom_fix_and_override(self):
+        recognizer.set_custom_fixes({"、": "丶"})
+        self.assertEqual(recognizer.clean_name("A、B"), "A丶B")
+        recognizer.set_custom_fixes({"ゝ": "X"})
+        self.assertEqual(recognizer.clean_name("明雨ゝMY"), "明雨XMY")
 
 
 class LlmParseTest(unittest.TestCase):
@@ -166,6 +178,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(loaded["base_url"], expected["base_url"])
         self.assertEqual(loaded["model"], expected["model"])
         self.assertFalse(loaded["minimize_to_tray"])
+        self.assertEqual(loaded["ocr_fixes"], {})
 
     def test_round_trip(self):
         settings.save({"base_url": " http://127.0.0.1:1/v1 ", "api_key": " k ",
@@ -174,8 +187,12 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(settings.load(), {
             "base_url": "http://127.0.0.1:1/v1", "api_key": "k",
             "model": "m", "minimize_to_tray": True,
-            "theme_mode": "light", "accent": "pink",
+            "theme_mode": "light", "accent": "pink", "ocr_fixes": {},
         })
+
+    def test_ocr_fixes_round_trip_and_filtering(self):
+        settings.save({"ocr_fixes": {"、": "丶", "ゝ": "X", "ab": "c", "": "x"}})
+        self.assertEqual(settings.load()["ocr_fixes"], {"、": "丶", "ゝ": "X"})
 
 
 class ThemeTest(unittest.TestCase):

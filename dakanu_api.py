@@ -31,7 +31,7 @@ _SSL.verify_mode = ssl.CERT_NONE
 _ip_cache = {"at": 0.0, "ips": []}
 ID_INTERVAL = 5.0  # 两个 ID 之间至少间隔（秒）
 POLL_INTERVAL = 3.0  # 服务器刷新数据时的轮询间隔
-POLL_TIMEOUT = 90.0
+POLL_TIMEOUT = 30.0
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 RANKED_MODE = "RoomMode_RANK_BOMB"  # 网站「排位」页签对应的模式
 
@@ -130,7 +130,7 @@ class Client:
         threads = [threading.Thread(target=worker, args=(ip,), daemon=True) for ip in ips]
         for thread in threads:
             thread.start()
-        done.wait(timeout + 5)
+        done.wait(timeout)
         if "status" in box:
             return Response(box["status"], box["body"])
         if "fallback" in box:
