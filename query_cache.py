@@ -6,7 +6,7 @@ import storage
 
 CACHE_HOURS = 12
 MAX_ITEMS = 500
-CACHE_VERSION = 2  # 2 起只缓存“排位爆破”口径的数据
+CACHE_VERSION = 3  # 3 起不缓存网站资料不完整的查询结果
 FILE_NAME = "cache.json"
 
 

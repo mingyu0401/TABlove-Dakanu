@@ -129,6 +129,29 @@ class ToRowTest(unittest.TestCase):
         row = dakanu_api.to_row("甲", data)
         self.assertEqual(row["current_rank"], "奇点 230分 top23")
 
+    def test_most_used_hero_ignores_pve_and_missing_count(self):
+        data = {
+            "profile": {
+                "player": {"id": "1", "nickname": "甲", "level": 10, "privacyStatus": "open"},
+                "rank": {"segment": 1},
+                "modes": [],
+                "roles": [
+                    {"roleId": 301, "name": "爆裂魔怪", "count": 36},
+                    {"roleId": 205, "name": "加拉蒂亚·利里", "count": 15},
+                    {"roleId": 110, "name": "白墨", "count": 11},
+                    {"roleId": 112, "name": "绯莎"},
+                ],
+            }
+        }
+        self.assertEqual(dakanu_api.to_row("甲", data)["hero"], "加拉蒂亚·利里 15场")
+
+    def test_incomplete_profile_flag(self):
+        base = {"player": {"id": "1", "nickname": "甲", "privacyStatus": "open"},
+                "rank": {"segment": 1}, "modes": [], "roles": []}
+        self.assertFalse(dakanu_api.to_row("甲", {"profile": dict(base)})["incomplete"])
+        self.assertTrue(dakanu_api.to_row("甲", {"profile": dict(base, meta={"stale": {"reason": "upstream"}})})["incomplete"])
+        self.assertTrue(dakanu_api.to_row("甲", {"profile": dict(base, meta={"warnings": ["上游资料暂时不完整"]})})["incomplete"])
+
     def test_cache_timestamp(self):
         data = {
             "profile": {

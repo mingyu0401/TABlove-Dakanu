@@ -182,7 +182,42 @@ def current_rank_label(rank):
     return " ".join(parts)
 
 
+def profile_incomplete(profile):
+    """网站自己声明资料不完整（上游异常，用本站历史对局重建）时返回 True。"""
+    meta = profile.get("meta") or {}
+    return bool(meta.get("stale")) or bool(meta.get("warnings"))
+
+
+def _hero_from_matches(profile):
+    """按排位爆破对局记录统计最常用英雄，名字从 roles 里取。"""
+    names = {
+        role["roleId"]: role["name"]
+        for role in profile.get("roles") or []
+        if isinstance(role, dict) and role.get("roleId") and role.get("name")
+    }
+    counts = {}
+    for item in (profile.get("matches") or []) + (profile.get("historyMatches") or []):
+        if not isinstance(item, dict) or item.get("mode") != RANKED_MODE:
+            continue
+        role_id = item.get("roleId")
+        if role_id in names and 0 < role_id < 300:
+            counts[role_id] = counts.get(role_id, 0) + 1
+    if not counts:
+        return None
+    role_id, count = max(counts.items(), key=lambda item: item[1])
+    return f"{names[role_id]} {count}场"
+
+
 def _most_used_hero(profile):
+    """最常用英雄取网站“角色使用”列表里场次最高的一项（排除 PVE 怪物角色）。
+
+    上游资料不完整时，网站给出的 roles 可能只由少量对局重建（例如只统计到 3 场，
+    算出来是另一个英雄），而对局记录本身是完整的，这时改用对局记录统计。
+    """
+    if profile_incomplete(profile):
+        hero = _hero_from_matches(profile)
+        if hero:
+            return hero
     roles = profile.get("roles") or []
     playable = [
         role for role in roles
@@ -403,6 +438,7 @@ def to_row(name, data, note=None):
         "error": None,
         "warning": data.get("_warning"),
         "no_ranked": not ranked,
+        "incomplete": profile_incomplete(profile),
         "cache_at": cache_at,
         "cache_hit": bool(data.get("_cache_hit")),
     }

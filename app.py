@@ -808,6 +808,8 @@ class MainWindow(QMainWindow):
                 if col == STATUS_COL:
                     tips = [row.get("warning") or "",
                             dakanu_api.cache_detail_text(row.get("cache_at")) or ""]
+                    if row.get("incomplete"):
+                        tips.append("网站资料暂时不完整，最常用英雄按已有对局统计，可能偏少")
                     item.setToolTip("\n".join(tip for tip in tips if tip))
                 item.setForeground(QBrush(QColor(self._text_color(col, row, values[STATUS_COL]))))
         finally:
@@ -1586,7 +1588,8 @@ class MainWindow(QMainWindow):
                     force=force,
                 )
                 row = dakanu_api.to_row(name or nickname, data, note)
-                if name and not row.get("warning"):
+                # 网站资料不完整时的数据不写本地缓存，避免 12 小时内一直显示偏少的统计
+                if name and not row.get("warning") and not row.get("incomplete"):
                     query_cache.put(name, row)
                 return row
             except dakanu_api.QueryError as error:
