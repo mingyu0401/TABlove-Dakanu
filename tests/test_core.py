@@ -40,12 +40,12 @@ SMALL_EXPECTED = [
 
 class TierLabelTest(unittest.TestCase):
     def test_divisions(self):
-        self.assertEqual(dakanu_api.tier_label(22), "束缚电子 II")
-        self.assertEqual(dakanu_api.tier_label(25), "禁闭夸克 IV")
-        self.assertEqual(dakanu_api.tier_label(1), "至纯物质 III")
+        self.assertEqual(dakanu_api.tier_label(22), "电子II")
+        self.assertEqual(dakanu_api.tier_label(25), "夸克IV")
+        self.assertEqual(dakanu_api.tier_label(1), "至纯III")
 
     def test_tiers_without_division(self):
-        self.assertEqual(dakanu_api.tier_label(29), "无限超弦")
+        self.assertEqual(dakanu_api.tier_label(29), "超弦")
         self.assertEqual(dakanu_api.tier_label(30), "奇点")
 
     def test_unranked(self):
@@ -67,8 +67,9 @@ class ToRowTest(unittest.TestCase):
             }
         }
         row = dakanu_api.to_row("想吃小馄饨", data)
-        self.assertEqual(row["best"], "禁闭夸克 IV")
-        self.assertEqual(row["season_best"], "禁闭夸克 IV")
+        self.assertEqual(row["current_rank"], "夸克IV")
+        self.assertEqual(row["best"], "夸克IV")
+        self.assertEqual(row["season_best"], "夸克IV")
         self.assertEqual(row["kd"], 0.9)
         self.assertEqual(row["win_rate"], 52.6)
         self.assertEqual(row["rounds"], 38)
@@ -87,6 +88,44 @@ class ToRowTest(unittest.TestCase):
         self.assertTrue(row["no_ranked"])
         self.assertIsNone(row["kd"])
         self.assertIsNone(row["rounds"])
+        self.assertEqual(row["current_rank"], "至纯III")
+        self.assertIsNone(row["hero"])
+        self.assertIsNone(row["headshot"])
+
+    def test_current_rank_hero_and_headshot(self):
+        data = {
+            "profile": {
+                "player": {"id": "1", "nickname": "甲", "level": 10, "privacyStatus": "open"},
+                "rank": {"segment": 29, "topSegment": 29, "divisionScore": 162,
+                         "rankPos": 20, "historicalSegment": 30,
+                         "historicalSegmentSeason": 13, "historicalSegmentPos": 1},
+                "modes": [
+                    {"mode": "RoomMode_RANK_BOMB", "rounds": 38, "winRate": 0.5,
+                     "kd": 1.0, "headshotRate": 0.139363},
+                ],
+                "roles": [
+                    {"roleId": 301, "name": "爆裂魔怪", "count": 36},
+                    {"roleId": 112, "name": "绯莎", "count": 20},
+                ],
+            }
+        }
+        row = dakanu_api.to_row("甲", data)
+        self.assertEqual(row["current_rank"], "超弦 162分 top20")
+        self.assertEqual(row["best"], "奇点 S13 top1")
+        self.assertEqual(row["season_best"], "超弦")
+        self.assertEqual(row["hero"], "绯莎 20场")
+        self.assertEqual(row["headshot"], 13.9)
+
+    def test_current_singularity_rank(self):
+        data = {
+            "profile": {
+                "player": {"id": "1", "nickname": "甲", "level": 10, "privacyStatus": "open"},
+                "rank": {"segment": 30, "divisionScore": 230, "rankPos": 23},
+                "modes": [],
+            }
+        }
+        row = dakanu_api.to_row("甲", data)
+        self.assertEqual(row["current_rank"], "奇点 230分 top23")
 
 
 class PrivacyLabelTest(unittest.TestCase):
@@ -102,13 +141,13 @@ class ShareTextTest(unittest.TestCase):
             {
                 "name": "想吃小馄饨", "uid": "50792260", "level": 85, "kd": 1.29,
                 "round_damage": 232.2, "rounds": 15, "win_rate": 53.3, "privacy": "否",
-                "best": "自由中子 I", "season_best": "未定级", "error": None,
+                "best": "中子I", "season_best": "未定级", "error": None,
             },
             {"name": "雪香来", "error": "游戏查询服务超时"},
             {
                 "name": "冉易丶", "uid": "3964302", "level": 30, "kd": 1.0,
                 "round_damage": 200.0, "rounds": 8, "win_rate": 37.5, "privacy": "否",
-                "best": "至纯物质 I", "season_best": "至纯物质 I",
+                "best": "至纯I", "season_best": "至纯I",
                 "note": "按「冉易」近似匹配到「冉易丶」", "error": None,
             },
         ]
@@ -118,10 +157,10 @@ class ShareTextTest(unittest.TestCase):
             [
                 "【KLBQ赛前分析 排位 2026-11-25 14:05】",
                 "1. 想吃小馄饨｜UID 50792260｜等级 85｜KD 1.29｜回合伤害 232.2｜场次 15｜胜率 53.3%"
-                "｜隐私保护：否｜最高段位 自由中子 I｜本赛季 未定级",
+                "｜隐私保护：否｜最高段位 中子I｜本赛季 未定级",
                 "2. 雪香来｜查询失败：游戏查询服务超时",
                 "3. 冉易丶（按「冉易」近似匹配到「冉易丶」）｜UID 3964302｜等级 30｜KD 1.0"
-                "｜回合伤害 200.0｜场次 8｜胜率 37.5%｜隐私保护：否｜最高段位 至纯物质 I｜本赛季 至纯物质 I",
+                "｜回合伤害 200.0｜场次 8｜胜率 37.5%｜隐私保护：否｜最高段位 至纯I｜本赛季 至纯I",
             ],
         )
 

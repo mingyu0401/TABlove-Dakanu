@@ -37,14 +37,14 @@ RANKED_MODE = "RoomMode_RANK_BOMB"  # 网站「排位」页签对应的模式
 
 # (起始段位, 结束段位, 名称, 小段位)，与网站段位表一致
 TIERS = [
-    (1, 3, "至纯物质", ["III", "II", "I"]),
-    (4, 6, "升格分子", ["III", "II", "I"]),
-    (7, 10, "虚空原子", ["IV", "III", "II", "I"]),
-    (11, 14, "聚变质子", ["IV", "III", "II", "I"]),
-    (15, 18, "自由中子", ["IV", "III", "II", "I"]),
-    (19, 23, "束缚电子", ["V", "IV", "III", "II", "I"]),
-    (24, 28, "禁闭夸克", ["V", "IV", "III", "II", "I"]),
-    (29, 29, "无限超弦", []),
+    (1, 3, "至纯", ["III", "II", "I"]),
+    (4, 6, "分子", ["III", "II", "I"]),
+    (7, 10, "原子", ["IV", "III", "II", "I"]),
+    (11, 14, "质子", ["IV", "III", "II", "I"]),
+    (15, 18, "中子", ["IV", "III", "II", "I"]),
+    (19, 23, "电子", ["V", "IV", "III", "II", "I"]),
+    (24, 28, "夸克", ["V", "IV", "III", "II", "I"]),
+    (29, 29, "超弦", []),
     (30, 30, "奇点", []),
 ]
 
@@ -157,8 +157,42 @@ def tier_label(segment):
         return "未定级"
     for low, high, name, divisions in TIERS:
         if low <= segment <= high:
-            return f"{name} {divisions[segment - low]}" if divisions else name
+            return f"{name}{divisions[segment - low]}" if divisions else name
     return "未定级"
+
+
+def current_rank_label(rank):
+    """当前段位：普通段位只显示简称，超弦/奇点带分数和全服排名。"""
+    segment = rank.get("segment")
+    if segment is None:
+        return "未定级"
+    label = tier_label(segment)
+    if segment not in (29, 30):
+        return label
+    score = rank.get("divisionScore")
+    if score is None:
+        score = rank.get("gradeScore")
+    parts = [label]
+    if score is not None:
+        parts.append(f"{int(round(score))}分")
+    position = rank.get("rankPos")
+    if position:
+        parts.append(f"top{position}")
+    return " ".join(parts)
+
+
+def _most_used_hero(profile):
+    roles = profile.get("roles") or []
+    playable = [
+        role for role in roles
+        if (isinstance(role, dict) and 0 < (role.get("roleId") or 0) < 300
+                and role.get("count"))
+    ]
+    if not playable:
+        return None
+    role = max(playable, key=lambda item: item.get("count") or 0)
+    name = role.get("name")
+    return f"{name} {role['count']}场" if name else None
 
 
 def privacy_label(status):
@@ -290,22 +324,27 @@ def to_row(name, data, note=None):
     best = _highest(rank.get("historicalSegment"), season)
     kd = ranked.get("kd")
     win_rate = ranked.get("winRate")
-    # 奇点（segment 30）有全服名次，带上“S几 第几名”
+    headshot = ranked.get("headshotRate")
+    # 奇点（segment 30）有全服名次，带上“S几 top几名”
     best_label = tier_label(best)
     pos = rank.get("historicalSegmentPos")
     if best == 30 and pos:
-        best_label = f"{best_label} {_season_text(rank.get('historicalSegmentSeason')) or ''}第{pos}名".strip()
+        season_text = _season_text(rank.get("historicalSegmentSeason"))
+        best_label = f"{best_label} {season_text or ''} top{pos}".replace("  ", " ").strip()
     return {
         "name": player.get("nickname") or name,
         "uid": player["id"],
         "level": player.get("level"),
+        "current_rank": current_rank_label(rank),
         "kd": round(kd, 2) if kd is not None else None,
+        "headshot": round(headshot * 100, 1) if headshot is not None else None,
         "round_damage": round(round_damage, 1) if round_damage is not None else None,
         "rounds": ranked.get("rounds"),
         "win_rate": round(win_rate * 100, 1) if win_rate is not None else None,
         "privacy": privacy_label(player.get("privacyStatus")),
         "best": best_label,
         "season_best": tier_label(season),
+        "hero": _most_used_hero(profile),
         "note": note,
         "error": None,
         "warning": data.get("_warning"),

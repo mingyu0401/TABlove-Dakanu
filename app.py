@@ -18,8 +18,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
-    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSystemTrayIcon,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizeGrip, QSizePolicy,
+    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import cursor_theme
@@ -36,22 +36,25 @@ from settings_dialog import SettingsDialog
 from theme_widgets import ThemeSwitch, play_veil
 
 COLUMNS = [
-    ("#", 40, "c"),
-    ("游戏名", 110, "l"),
-    ("UID", 92, "c"),
-    ("等级", 46, "c"),
-    ("KD", 46, "c"),
-    ("回合伤害", 72, "c"),
-    ("隐私保护", 68, "c"),
-    ("最高段位", 120, "c"),
-    ("本赛季最高", 106, "c"),
-    ("场次", 46, "c"),
-    ("胜率", 60, "c"),
-    ("状态", 82, "c"),
+    ("#", 34, "c"),
+    ("游戏名", 100, "l"),
+    ("UID", 84, "c"),
+    ("等级", 44, "c"),
+    ("当前段位", 128, "c"),
+    ("KD", 44, "c"),
+    ("爆头率", 62, "c"),
+    ("回合伤害", 64, "c"),
+    ("隐私保护", 64, "c"),
+    ("最高段位", 110, "c"),
+    ("本赛季最高", 96, "c"),
+    ("最常用英雄", 106, "l"),
+    ("场次", 44, "c"),
+    ("胜率", 58, "c"),
+    ("状态", 76, "c"),
 ]
 NAME_COL = 1
 UID_COL = 2
-STATUS_COL = 11
+STATUS_COL = 14
 RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
 ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬")
@@ -79,11 +82,35 @@ class Bridge(QObject):
     idle = Signal(int)
 
 
+class _TitleBar(QWidget):
+    """无边框窗口的标题区：拖动移动，双击最大化/还原。"""
+
+    def __init__(self, window):
+        super().__init__()
+        self._window = window
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self._window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._window._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.busy = False
         self.recognizing = False
         self.rows = {}  # 表格行号 -> 查询结果
@@ -154,6 +181,14 @@ class MainWindow(QMainWindow):
         button.setCursor(cursor_theme.hand())
         return button
 
+    def _window_button(self, text, tip, callback, kind="win"):
+        button = self._button(text, kind)
+        button.setFixedSize(32, 26)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.setToolTip(tip)
+        button.clicked.connect(callback)
+        return button
+
     def _build(self):
         root = QWidget()
         root.setObjectName("root")
@@ -162,20 +197,25 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(24, 16, 24, 14)
         outer.setSpacing(12)
 
-        # 顶部：图标 + 标题 + 导入 / 开始查询
-        header = QHBoxLayout()
+        # 顶部：图标 + 标题 + 导入 / 开始查询；同时作为无边框窗口的拖动区
+        self.header = _TitleBar(self)
+        header = QHBoxLayout(self.header)
+        header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(14)
         icon = QLabel()
         pixmap = QIcon(resource_path("DakanuQuery.ico")).pixmap(96, 96)
         if not pixmap.isNull():
             icon.setPixmap(pixmap.scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation))
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         titles = QVBoxLayout()
         titles.setSpacing(2)
         title = QLabel(APP_NAME)
         title.setObjectName("title")
+        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         desc = QLabel("识别《卡拉彼丘》对战截图，查询 dakanu 排位数据")
         desc.setObjectName("desc")
+        desc.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         titles.addWidget(title)
         titles.addWidget(desc)
         header.addWidget(icon)
@@ -202,12 +242,20 @@ class MainWindow(QMainWindow):
         header.addWidget(self.start_btn)
         header.addSpacing(6)
         header.addWidget(self.theme_switch)
+        self.min_btn = self._window_button("−", "最小化", self.showMinimized)
+        self.max_btn = self._window_button("□", "最大化", self._toggle_maximize)
+        self.close_btn = self._window_button(
+            "✕", "关闭", self.close, kind="winClose")
+        header.addSpacing(4)
+        header.addWidget(self.min_btn)
+        header.addWidget(self.max_btn)
+        header.addWidget(self.close_btn)
         self.import_btn.clicked.connect(self._import_file)
         self.paste_btn.clicked.connect(self._paste_image)
         self.text_btn.clicked.connect(self._import_text)
         self.start_btn.clicked.connect(self._start_query)
         self.theme_switch.modeChanged.connect(self._on_theme_switch)
-        outer.addLayout(header)
+        outer.addWidget(self.header)
 
         body = QHBoxLayout()
         body.setSpacing(16)
@@ -219,7 +267,9 @@ class MainWindow(QMainWindow):
         actions.setSpacing(8)
         actions.addStretch(1)
         self.requery_btn = self._button("重查选中")
-        self.requery_btn.setToolTip("重新查询选中的一行，并请求服务器刷新最新数据")
+        self.requery_btn.setToolTip(
+            "重新查询选中的一行，并请求服务器刷新最新数据；查询中也可以继续选择其他行，"
+            "最多同时查询 2 个")
         self.retry_btn = self._button("重试失败项")
         self.stop_btn = self._button("停止", "danger")
         self.requery_btn.clicked.connect(self._requery_selected)
@@ -307,9 +357,15 @@ class MainWindow(QMainWindow):
             self.table.setColumnWidth(col, width)
             header_item = self.table.horizontalHeaderItem(col)
             header_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            header_item.setToolTip(
-                f"{label}：本赛季排位爆破" if label in ("KD", "回合伤害", "场次", "胜率")
-                else label)
+            if label in ("KD", "爆头率", "回合伤害", "场次", "胜率"):
+                tooltip = f"{label}：本赛季排位爆破"
+            elif label == "当前段位":
+                tooltip = "当前段位；超弦/奇点显示分数和全服排名"
+            elif label == "最常用英雄":
+                tooltip = "按场次统计的最常用英雄"
+            else:
+                tooltip = label
+            header_item.setToolTip(tooltip)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.verticalScrollBar().valueChanged.connect(self._position_active)
@@ -395,17 +451,33 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.dakanu_btn)
         layout.addWidget(self.github_btn)
         layout.addWidget(version)
+        self.size_grip = QSizeGrip(footer)
+        self.size_grip.setFixedSize(14, 14)
+        layout.addWidget(self.size_grip)
         self._set_status("准备就绪：导入截图，或直接填写游戏名 / UID")
         return footer
 
     def _fit_to_screen(self):
         screen = QApplication.primaryScreen().availableGeometry()
-        width = min(1240, max(980, screen.width() - 40))
+        width = min(1480, max(980, screen.width() - 40))
         height = min(820, max(680, screen.height() - 80))
         self.setMinimumSize(min(1100, width), min(700, height))
         self.resize(width, height)
         self.move(screen.x() + (screen.width() - width) // 2,
                   screen.y() + (screen.height() - height) // 2)
+
+    def _toggle_maximize(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        QTimer.singleShot(0, self._update_max_button)
+
+    def _update_max_button(self):
+        if hasattr(self, "max_btn"):
+            maximized = self.isMaximized()
+            self.max_btn.setText("❐" if maximized else "□")
+            self.max_btn.setToolTip("还原" if maximized else "最大化")
 
     # 状态 ----------------------------------------------------------------
     def _set_status(self, text, error=False):
@@ -426,7 +498,8 @@ class MainWindow(QMainWindow):
         self.paste_btn.setEnabled(idle)
         self.text_btn.setEnabled(idle)
         self.start_btn.setEnabled(idle and bool(names))
-        self.requery_btn.setEnabled(idle and self._selected_index() is not None)
+        self.requery_btn.setEnabled(
+            not self.recognizing and self._selected_index() is not None)
         self.retry_btn.setEnabled(idle and has_errors)
         self.stop_btn.setEnabled(self.busy)
         self.copy_btn.setEnabled(bool(self.rows))
@@ -458,16 +531,20 @@ class MainWindow(QMainWindow):
             else:
                 status = "已完成"
         win_rate = row.get("win_rate")
+        headshot = row.get("headshot")
         return [
             str(index + 1),
             row.get("name") or "",
             row.get("uid") or "",
             _text(row.get("level")),
+            row.get("current_rank") or "-",
             _text(row.get("kd")),
+            f"{headshot}%" if headshot is not None else "-",
             _text(row.get("round_damage")),
             row.get("privacy") or "",
             row.get("best") or "",
             row.get("season_best") or "",
+            row.get("hero") or "",
             _text(row.get("rounds")),
             f"{win_rate}%" if win_rate is not None else "-",
             status,
@@ -790,9 +867,23 @@ class MainWindow(QMainWindow):
         self.cell_cache[(row, col)] = value
         if item.text() != value:
             self._set_cell(row, col, value)
+        name = value if key == "name" else self._cell_text(row, NAME_COL)
+        uid = value if key == "uid" else self._cell_text(row, UID_COL)
         if key == "name":
+            uid = ""
             self._set_cell(row, UID_COL, "")
-        self._requeue_row(row)
+        self.versions[row] = self.versions.get(row, 0) + 1
+        self.rows.pop(row, None)
+        self._remove_active(row)
+        if not name and not uid:
+            self._set_row(row, {"name": ""}, "空")
+            self._set_status("已清空该行")
+        else:
+            self._set_row(row, {"name": name, "uid": uid or None}, "待查询")
+            self._set_status(f"已修改「{name or uid}」，可点“重查选中”查询该行，"
+                             f"或点“开始查询”")
+        self._refresh_preview()
+        self._update_buttons()
 
     # 截图导入 ------------------------------------------------------------
     def _import_file(self):
@@ -1040,24 +1131,6 @@ class MainWindow(QMainWindow):
         self._notice_title()
         self._update_buttons()
 
-    def _requeue_row(self, index):
-        name = self._cell_text(index, NAME_COL)
-        uid = self._cell_text(index, UID_COL)
-        self.versions[index] = self.versions.get(index, 0) + 1
-        self.rows.pop(index, None)
-        if not name and not uid:
-            self._set_row(index, {"name": ""}, "空")
-            self._refresh_preview()
-            self._update_buttons()
-            return
-        self._set_row(index, {"name": name, "uid": uid or None}, "排队中")
-        if not self.run_time:
-            self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
-        self.saved_this_run = False
-        self._enqueue(index, name, uid or None)
-        self._refresh_preview()
-        self._set_status(f"「{name or uid}」已重新排队查询")
-
     def _retry_failed(self):
         failed = [index for index, row in self.rows.items() if row.get("error")]
         if not failed:
@@ -1078,7 +1151,7 @@ class MainWindow(QMainWindow):
             self.saved_this_run = False
 
     def _requery_selected(self):
-        if self.busy or self.recognizing:
+        if self.recognizing:
             return
         index = self._selected_index()
         if index is None:
@@ -1506,9 +1579,10 @@ class MainWindow(QMainWindow):
             self.tray_hint_shown = True
 
     def changeEvent(self, event):
-        if (event.type() == QEvent.Type.WindowStateChange
-                and self.isMinimized() and self.minimize_to_tray):
-            QTimer.singleShot(0, self._hide_to_tray)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._update_max_button()
+            if self.isMinimized() and self.minimize_to_tray:
+                QTimer.singleShot(0, self._hide_to_tray)
         super().changeEvent(event)
 
     # 窗口 ----------------------------------------------------------------

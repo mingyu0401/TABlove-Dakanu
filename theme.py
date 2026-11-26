@@ -127,7 +127,8 @@ def palette(mode, accent_key):
 QSS = Template("""
 QWidget { color: $text; font-family: "Microsoft YaHei UI", "Segoe UI"; }
 QWidget#root { background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1,
-                                           stop:0 $bg_top, stop:1 $bg_bottom); }
+                                           stop:0 $bg_top, stop:1 $bg_bottom);
+               border: 1px solid $titlebar_border; }
 QLabel#title { font-size: 24px; font-weight: 600; color: $title; }
 QLabel#desc { font-size: 12px; color: $text_dim; }
 QLabel#section { font-size: 13px; font-weight: 600; color: $text; }
@@ -156,6 +157,12 @@ QPushButton[kind="symbol"] { background: $button_bg; color: $text; border: 1px s
 QPushButton[kind="symbol"]:hover { background: $button_hover; border-color: $accent; color: $title; }
 QPushButton[kind="symbol"]:disabled { color: $disabled_text; background: $disabled_bg;
                                       border-color: $card_border; }
+QPushButton[kind="win"] { background: transparent; border: 0; color: $text_dim; padding: 0;
+                          min-height: 24px; border-radius: 5px; font-size: 15px; }
+QPushButton[kind="win"]:hover { background: $ghost_hover; color: $title; }
+QPushButton[kind="winClose"] { background: transparent; border: 0; color: $text_dim; padding: 0;
+                               min-height: 24px; border-radius: 5px; font-size: 14px; }
+QPushButton[kind="winClose"]:hover { background: #E81123; color: #FFFFFF; }
 QPushButton[kind="danger"] { color: $danger; }
 QPushButton[kind="danger"]:disabled { color: $disabled_text; }
 QPushButton[kind="icon"] { background: transparent; border: 0; padding: 0;
