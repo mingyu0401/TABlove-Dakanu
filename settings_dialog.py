@@ -17,7 +17,7 @@ import settings
 import storage
 import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, VERSION
-from theme_widgets import ColorSwatches, ThemeModeCards
+from theme_widgets import ColorSwatches, ThemeModeCards, play_veil
 
 
 def _resource(name):
@@ -410,17 +410,37 @@ class SettingsDialog(QDialog):
             self._preview()
 
     def _preview(self, *_):
-        self._mode = self.mode_cards.mode()
-        self._accent = self.swatches.accent()
-        self._pal = theme.palette(self._mode, self._accent)
+        previous = getattr(self, "_theme_veil", None)
+        if previous is not None:
+            try:
+                previous.hide()
+                previous.deleteLater()
+            except RuntimeError:
+                pass
+            self._theme_veil = None
+        mode = self.mode_cards.mode()
+        accent = self.swatches.accent()
+        old_effective = theme.effective_mode(self._mode)
+        new_effective = theme.effective_mode(mode)
+        old_pixmap = None
+        center = None
+        if self.isVisible() and old_effective != new_effective:
+            old_pixmap = self.grab()
+            center = self.mode_cards.selected_center(self)
+        self._mode = mode
+        self._accent = accent
+        self._pal = theme.palette(mode, accent)
         parent = self.parent()
         if hasattr(parent, "preview_theme"):
-            parent.preview_theme(self._mode, self._accent)
+            parent.preview_theme(mode, accent)
         else:
             app = QApplication.instance()
             if app is not None:
                 theme.apply(app, self._pal)
         self._apply_palette(self._pal)
+        if old_pixmap is not None and center is not None:
+            self._theme_veil = play_veil(
+                self, old_pixmap, center, new_effective == "dark")
 
     def _apply_palette(self, pal):
         self._pal = pal

@@ -10,20 +10,16 @@ from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageGrab
-from PySide6.QtCore import (
-    QEasingCurve, QEvent, QObject, QPropertyAnimation, QSize, Qt, QTimer, QUrl,
-    Signal,
-)
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
-    QGraphicsOpacityEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QWidget,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
+    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSystemTrayIcon,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import cursor_theme
@@ -37,7 +33,7 @@ import storage
 import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, VERSION
 from settings_dialog import SettingsDialog
-from theme_widgets import ThemeSwitch
+from theme_widgets import ThemeSwitch, play_veil
 
 COLUMNS = [
     ("#", 40, "c"),
@@ -1269,8 +1265,24 @@ class MainWindow(QMainWindow):
 
     # 主题 ----------------------------------------------------------------
     def apply_theme(self, mode=None, accent=None, animate=False):
+        old_pixmap = None
+        veil_center = None
+        to_dark = False
         if animate and self.isVisible():
-            self._fade_theme()
+            previous = getattr(self, "_theme_veil", None)
+            if previous is not None:
+                try:
+                    previous.hide()
+                    previous.deleteLater()
+                except RuntimeError:
+                    pass
+                self._theme_veil = None
+            target = mode if mode is not None else self.theme_mode
+            if theme.effective_mode(self.theme_mode) != theme.effective_mode(target):
+                old_pixmap = self.grab()
+                veil_center = self.theme_switch.mapTo(
+                    self, self.theme_switch.rect().center())
+                to_dark = theme.effective_mode(target) == "dark"
         if mode is not None:
             self.theme_mode = mode
         if accent is not None:
@@ -1296,6 +1308,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "status_label"):
             self._set_status(self.status_label.text())
         theme.apply_titlebar(self, self.p)
+        if old_pixmap is not None:
+            self._theme_veil = play_veil(self, old_pixmap, veil_center, to_dark)
 
     def preview_theme(self, mode, accent):
         self.apply_theme(mode, accent)
@@ -1305,40 +1319,6 @@ class MainWindow(QMainWindow):
         config = settings.load()
         config["theme_mode"] = mode
         settings.save(config)
-
-    def _fade_theme(self):
-        """截屏盖住旧界面后淡出，模仿网页主题切换的过渡。"""
-        previous = getattr(self, "_theme_fade_widget", None)
-        if previous is not None:
-            try:
-                previous.hide()
-                previous.deleteLater()
-            except RuntimeError:
-                pass
-        overlay = QLabel(self)
-        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        overlay.setPixmap(self.grab())
-        overlay.setGeometry(self.rect())
-        overlay.show()
-        overlay.raise_()
-        effect = QGraphicsOpacityEffect(overlay)
-        overlay.setGraphicsEffect(effect)
-        animation = QPropertyAnimation(effect, b"opacity", overlay)
-        animation.setDuration(220)
-        animation.setStartValue(1.0)
-        animation.setEndValue(0.0)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        def cleanup():
-            if getattr(self, "_theme_fade_widget", None) is overlay:
-                self._theme_fade_widget = None
-                self._theme_fade_animation = None
-            overlay.deleteLater()
-
-        animation.finished.connect(cleanup)
-        animation.start()
-        self._theme_fade_widget = overlay
-        self._theme_fade_animation = animation
 
     def _system_scheme_changed(self, *_):
         if self.theme_mode == "system":

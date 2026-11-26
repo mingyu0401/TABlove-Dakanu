@@ -1,6 +1,13 @@
 """主题相关的选择控件：首页三态开关、设置页模式卡片与颜色圆点。"""
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+import math
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt,
+    QVariantAnimation, Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -8,6 +15,14 @@ from PySide6.QtWidgets import (
 
 import cursor_theme
 import theme
+
+MODE_ICONS = {"light": "sun.png", "system": "monitor.png", "dark": "moon.png"}
+
+
+def _resource(name):
+    base = getattr(sys, "_MEIPASS", None)
+    root = Path(base) if base else Path(__file__).resolve().parent
+    return root / name
 
 
 class ThemeSwitch(QWidget):
@@ -42,7 +57,7 @@ class ThemeSwitch(QWidget):
             button.setToolTip(tip)
             button.setProperty("mode", mode)
             button.clicked.connect(
-                lambda _=False, value=mode: self.set_mode(value, emit=True))
+                lambda _=False, value=mode: self._choose(value))
             layout.addWidget(button)
             self.buttons.append(button)
 
@@ -80,6 +95,10 @@ class ThemeSwitch(QWidget):
             button.setIcon(self._icon(button.property("mode"), active))
             button.setIconSize(QSize(17, 17))
 
+    def _choose(self, mode):
+        if mode != self._mode:
+            self.modeChanged.emit(mode)
+
     def _move(self, animate):
         target = None
         for button in self.buttons:
@@ -99,40 +118,7 @@ class ThemeSwitch(QWidget):
 
     def _icon(self, mode, active):
         color = self._pal["title"] if active else self._pal["text_dim"]
-        return QIcon(_draw_mode_icon(mode, color))
-
-
-def _draw_mode_icon(mode, color):
-    pixmap = QPixmap(36, 36)
-    pixmap.setDevicePixelRatio(2)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor(color), 1.5)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    painter.setPen(pen)
-    if mode == "light":
-        painter.drawEllipse(QRectF(5.5, 5.5, 7, 7))
-        for x1, y1, x2, y2 in ((9, 1.8, 9, 3.4), (9, 14.6, 9, 16.2),
-                               (1.8, 9, 3.4, 9), (14.6, 9, 16.2, 9),
-                               (3.9, 3.9, 5.0, 5.0), (13.0, 13.0, 14.1, 14.1),
-                               (3.9, 14.1, 5.0, 13.0), (13.0, 5.0, 14.1, 3.9)):
-            painter.drawLine(x1, y1, x2, y2)
-    elif mode == "dark":
-        outer = QPainterPath()
-        outer.addEllipse(QRectF(3.2, 3.2, 11.6, 11.6))
-        cut = QPainterPath()
-        cut.addEllipse(QRectF(7.6, 1.6, 10.4, 10.4))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(color))
-        painter.drawPath(outer.subtracted(cut))
-    else:
-        painter.drawRoundedRect(QRectF(2.2, 3.6, 13.6, 9.4), 1.7, 1.7)
-        painter.drawLine(6.2, 15.2, 11.8, 15.2)
-        painter.drawLine(9, 13.0, 9, 15.2)
-    painter.end()
-    return pixmap
+        return theme.tinted_icon(_resource(MODE_ICONS.get(mode, "monitor.png")), color)
 
 
 class ThemeModeCards(QWidget):
@@ -171,6 +157,12 @@ class ThemeModeCards(QWidget):
 
     def mode(self):
         return self._mode
+
+    def selected_center(self, relative_to):
+        card = self._cards.get(self._mode, (None, None, None))[0]
+        if card is None:
+            return None
+        return card.mapTo(relative_to, card.rect().center())
 
     def set_mode(self, mode, emit=False):
         if mode not in theme.MODES:
@@ -276,3 +268,56 @@ class ColorSwatches(QWidget):
         self._pal = pal
         for button in self._buttons.values():
             button.set_palette(pal)
+
+
+class ThemeVeil(QWidget):
+    """盖住旧界面，靠圆形区域扩散/收回来完成主题切换。"""
+
+    def __init__(self, parent, pixmap, center, to_dark):
+        super().__init__(parent)
+        self._pixmap = pixmap
+        self._center = QPointF(center)
+        self._radius = 0.0
+        self._to_dark = to_dark
+        self._animation = None
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setGeometry(parent.rect())
+
+    def set_radius(self, value):
+        self._radius = float(value)
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        if self._to_dark:
+            path.addRect(QRectF(self.rect()))
+            path.addEllipse(self._center, self._radius, self._radius)
+            path.setFillRule(Qt.FillRule.OddEvenFill)
+        else:
+            path.addEllipse(self._center, self._radius, self._radius)
+        painter.setClipPath(path)
+        painter.drawPixmap(self.rect(), self._pixmap)
+
+
+def play_veil(parent, pixmap, center, to_dark, duration=480):
+    veil = ThemeVeil(parent, pixmap, center, to_dark)
+    width, height = parent.width(), parent.height()
+    cx, cy = center.x(), center.y()
+    max_radius = math.hypot(max(cx, width - cx), max(cy, height - cy)) + 24
+    start, end = (0.0, max_radius) if to_dark else (max_radius, 0.0)
+    veil.set_radius(start)
+    veil.show()
+    veil.raise_()
+    animation = QVariantAnimation(veil)
+    animation.setDuration(duration)
+    animation.setStartValue(start)
+    animation.setEndValue(end)
+    animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+    animation.valueChanged.connect(lambda value: veil.set_radius(value))
+    animation.finished.connect(veil.deleteLater)
+    veil._animation = animation
+    animation.start()
+    return veil

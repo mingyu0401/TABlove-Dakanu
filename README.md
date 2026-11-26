@@ -14,7 +14,7 @@
 8. 拖动表头列边界可以调整列宽。
 9. 勾选“LLM 识别”后改用 LLM 接口识别截图（默认关闭，仍使用内置 OCR）；点左下角“设置”可以修改接口地址、API 密钥和模型，并可测试连接、获取模型列表。
 10. 设置分“外观 / 通用 / LLM 识别 / 关于”四页；外观页可切换浅色、深色、跟随系统，以及 5 种主题色；“通用”页可设置最小化到托盘、打开存储目录。
-11. 首页右上角也有“浅色 / 跟随系统 / 深色”三态开关；默认跟随系统，切换后会自动保存。
+11. 首页右上角也有“浅色 / 跟随系统 / 深色”三态开关，切换时从开关处圆形扩散；默认跟随系统，切换后会自动保存。
 12. 左侧“打开存储目录”可以直接打开历史记录和缓存所在的文件夹。
 13. 页脚和设置“关于”页提供 GitHub 仓库与 dakanu.com 的快速入口，并注明数据来源致谢。
 
@@ -43,5 +43,5 @@
 ```
 pip install -r requirements.txt
 python app.py
-pyinstaller --noconfirm --onefile --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
+pyinstaller --noconfirm --onefile --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "sun.png;." --add-data "monitor.png;." --add-data "moon.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
 ```
