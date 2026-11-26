@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self.accent = config["accent"]
         self.p = theme.palette(self.theme_mode, self.accent)
         self.tray = None
+        self.tray_menu = None
         self.tray_hint_shown = False
 
         self.bridge = Bridge()
@@ -1460,18 +1461,22 @@ class MainWindow(QMainWindow):
                 self.tray.hide()
                 self.tray.deleteLater()
                 self.tray = None
+            if self.tray_menu is not None:
+                self.tray_menu.deleteLater()
+                self.tray_menu = None
             return
         if self.tray is not None:
             return
         self.tray = QSystemTrayIcon(QIcon(resource_path("DakanuQuery.ico")), self)
         self.tray.setToolTip(APP_NAME)
-        menu = QMenu(self.tray)
-        show_action = menu.addAction("显示主窗口")
+        # QMenu 的 parent 必须是 QWidget，不能直接挂到 QSystemTrayIcon 上。
+        self.tray_menu = QMenu(self)
+        show_action = self.tray_menu.addAction("显示主窗口")
         show_action.triggered.connect(self._restore_from_tray)
-        menu.addSeparator()
-        quit_action = menu.addAction("退出")
+        self.tray_menu.addSeparator()
+        quit_action = self.tray_menu.addAction("退出")
         quit_action.triggered.connect(self._quit_from_tray)
-        self.tray.setContextMenu(menu)
+        self.tray.setContextMenu(self.tray_menu)
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
