@@ -50,7 +50,7 @@ COLUMNS = [
     ("最常用英雄", 106, "l"),
     ("场次", 44, "c"),
     ("胜率", 58, "c"),
-    ("状态", 76, "c"),
+    ("状态", 90, "c"),
 ]
 NAME_COL = 1
 UID_COL = 2
@@ -569,6 +569,8 @@ class MainWindow(QMainWindow):
                 status = "无排位数据"
             elif row.get("note"):
                 status = "近似匹配"
+            elif row.get("cache_hit"):
+                status = dakanu_api.cache_status_text(row.get("cache_at"))
             else:
                 status = "已完成"
         win_rate = row.get("win_rate")
@@ -611,7 +613,9 @@ class MainWindow(QMainWindow):
                 else:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == STATUS_COL:
-                    item.setToolTip(row.get("warning") or "")
+                    tips = [row.get("warning") or "",
+                            dakanu_api.cache_detail_text(row.get("cache_at")) or ""]
+                    item.setToolTip("\n".join(tip for tip in tips if tip))
                 item.setForeground(QBrush(QColor(self._text_color(col, row, values[STATUS_COL]))))
         finally:
             self._updating = False
@@ -627,7 +631,7 @@ class MainWindow(QMainWindow):
             return self.p["warn"]
         if status == "查询失败":
             return self.p["danger"]
-        if status == "缓存":
+        if status.startswith("缓存"):
             return self.p["accent"]
         if status.startswith(("查询中", "等待", "排队中", "识别中")):
             return self.p["accent"]
@@ -1250,7 +1254,7 @@ class MainWindow(QMainWindow):
             self.rows[index] = row
             self.done += 1
             self.total += 1
-            self._set_row(index, row, "缓存")
+            self._set_row(index, row, dakanu_api.cache_status_text(row.get("cache_at")))
             self._flash_row(index)
         self.cache_hits = len(cached)
         self._refresh_preview()

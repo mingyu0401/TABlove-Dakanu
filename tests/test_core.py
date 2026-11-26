@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -126,6 +127,38 @@ class ToRowTest(unittest.TestCase):
         }
         row = dakanu_api.to_row("甲", data)
         self.assertEqual(row["current_rank"], "奇点 230分 top23")
+
+    def test_cache_timestamp(self):
+        data = {
+            "profile": {
+                "player": {"id": "1", "nickname": "甲", "level": 10, "privacyStatus": "open"},
+                "rank": {"segment": 1},
+                "modes": [],
+                "meta": {"fetchedAt": 1795676203000},
+            }
+        }
+        row = dakanu_api.to_row("甲", data)
+        self.assertEqual(row["cache_at"], 1795676203000)
+        self.assertFalse(row["cache_hit"])
+        data["_cache_hit"] = True
+        self.assertTrue(dakanu_api.to_row("甲", data)["cache_hit"])
+
+
+class CacheTextTest(unittest.TestCase):
+    def test_age_and_status(self):
+        now = time.time() * 1000
+        self.assertEqual(dakanu_api.cache_age_text(now - 30 * 1000), "刚刚")
+        self.assertEqual(dakanu_api.cache_age_text(now - 90 * 1000), "1分钟")
+        self.assertEqual(dakanu_api.cache_age_text(now - 7 * 3600 * 1000), "7小时")
+        self.assertEqual(dakanu_api.cache_age_text(now - 50 * 3600 * 1000), "2天")
+        self.assertEqual(dakanu_api.cache_status_text(now - 7 * 3600 * 1000), "缓存 7小时")
+        self.assertEqual(dakanu_api.cache_status_text(now - 30 * 1000), "缓存")
+        self.assertTrue(dakanu_api.cache_detail_text(now).startswith("服务器缓存于 "))
+
+    def test_missing_timestamp(self):
+        self.assertIsNone(dakanu_api.cache_age_text(None))
+        self.assertIsNone(dakanu_api.cache_detail_text(None))
+        self.assertEqual(dakanu_api.cache_status_text(None), "缓存")
 
 
 class PrivacyLabelTest(unittest.TestCase):

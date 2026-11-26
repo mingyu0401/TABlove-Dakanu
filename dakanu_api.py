@@ -10,6 +10,7 @@ import socket
 import ssl
 import threading
 import time
+from datetime import datetime
 from urllib.parse import quote
 
 BASE = "https://www.dakanu.com"
@@ -199,6 +200,48 @@ def privacy_label(status):
     return {"open": "否", "hidden": "是"}.get(status, "未知")
 
 
+def _cache_ms(value):
+    if isinstance(value, (int, float)) and value > 0:
+        return value
+    return None
+
+
+def cache_age_text(fetched_at):
+    """缓存时间（毫秒时间戳）距现在多久，用于状态列。"""
+    fetched_at = _cache_ms(fetched_at)
+    if fetched_at is None:
+        return None
+    seconds = max(0, time.time() - fetched_at / 1000)
+    if seconds < 60:
+        return "刚刚"
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes}分钟"
+    hours = int(seconds // 3600)
+    if hours < 24:
+        return f"{hours}小时"
+    return f"{int(seconds // 86400)}天"
+
+
+def cache_status_text(fetched_at):
+    age = cache_age_text(fetched_at)
+    return f"缓存 {age}" if age and age != "刚刚" else "缓存"
+
+
+def cache_detail_text(fetched_at):
+    """悬停提示：服务器缓存的具体时间。"""
+    fetched_at = _cache_ms(fetched_at)
+    if fetched_at is None:
+        return None
+    try:
+        moment = datetime.fromtimestamp(fetched_at / 1000).strftime("%Y-%m-%d %H:%M:%S")
+    except (OSError, OverflowError, ValueError):
+        return None
+    age = cache_age_text(fetched_at)
+    suffix = "刚刚" if age == "刚刚" else f"{age}前"
+    return f"服务器缓存于 {moment}（{suffix}）"
+
+
 def _error_text(response):
     try:
         return response.json().get("error") or f"HTTP {response.status_code}"
@@ -256,6 +299,7 @@ def query_player(client, uid, name, progress, force=False):
     """
     data = fetch_cache(client, uid)
     if data is not None and not force:
+        data["_cache_hit"] = True
         return data
 
     progress("服务器刷新中")
@@ -285,6 +329,7 @@ def query_player(client, uid, name, progress, force=False):
                 # 上游刷新失败通常要过一阵才能再查，交给“重试失败项”，不在这里空等
                 message = (job.get("error") or {}).get("message") or "刷新失败，请稍后重试"
                 if data is not None:
+                    data["_cache_hit"] = True
                     return _with_warning(data, message)
                 raise QueryError(message)
             if state == "completed":
@@ -295,6 +340,7 @@ def query_player(client, uid, name, progress, force=False):
                 return _with_warning(fresh, warning) if warning else fresh
         if time.monotonic() > deadline:
             if data is not None:
+                data["_cache_hit"] = True
                 return _with_warning(data, "服务器刷新超时，显示的仍是之前保存的数据")
             raise QueryError("服务器刷新超时，请稍后点“重试失败项”")
         time.sleep(0.1)
@@ -325,6 +371,7 @@ def to_row(name, data, note=None):
     player = profile["player"]
     rank = profile["rank"]
     ranked = _ranked_mode(profile) or {}
+    cache_at = _cache_ms((profile.get("meta") or {}).get("fetchedAt"))
     round_damage = ranked.get("roundAveDamage")
     # 接口里历史/赛季最高字段偶尔为空，回退到当前段位
     season = _highest(rank.get("topSegment"), rank.get("segment"))
@@ -356,6 +403,8 @@ def to_row(name, data, note=None):
         "error": None,
         "warning": data.get("_warning"),
         "no_ranked": not ranked,
+        "cache_at": cache_at,
+        "cache_hit": bool(data.get("_cache_hit")),
     }
 
 
