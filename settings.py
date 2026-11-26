@@ -8,6 +8,8 @@ PATH = APP_DIR / "settings.json"
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MODEL = "auto/glm-5.3-flash"
+DEFAULT_THEME_MODE = "system"
+DEFAULT_ACCENT = "cyan"
 
 
 def defaults():
@@ -16,6 +18,8 @@ def defaults():
         "api_key": os.environ.get("DAKANU_LLM_API_KEY", ""),
         "model": os.environ.get("DAKANU_LLM_MODEL", DEFAULT_MODEL),
         "minimize_to_tray": False,
+        "theme_mode": DEFAULT_THEME_MODE,
+        "accent": DEFAULT_ACCENT,
     }
 
 
@@ -33,6 +37,10 @@ def load():
             data[key] = value.strip()
     if isinstance(stored.get("minimize_to_tray"), bool):
         data["minimize_to_tray"] = stored["minimize_to_tray"]
+    if stored.get("theme_mode") in ("system", "light", "dark"):
+        data["theme_mode"] = stored["theme_mode"]
+    if isinstance(stored.get("accent"), str) and stored["accent"]:
+        data["accent"] = stored["accent"]
     return data
 
 
@@ -42,6 +50,8 @@ def save(config):
         "api_key": str(config.get("api_key", "")).strip(),
         "model": str(config.get("model", "")).strip(),
         "minimize_to_tray": bool(config.get("minimize_to_tray", False)),
+        "theme_mode": str(config.get("theme_mode", DEFAULT_THEME_MODE)),
+        "accent": str(config.get("accent", DEFAULT_ACCENT)),
     }
     APP_DIR.mkdir(parents=True, exist_ok=True)
     PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

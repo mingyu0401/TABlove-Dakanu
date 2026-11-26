@@ -33,6 +33,7 @@ ID_INTERVAL = 5.0  # 两个 ID 之间至少间隔（秒）
 POLL_INTERVAL = 3.0  # 服务器刷新数据时的轮询间隔
 POLL_TIMEOUT = 90.0
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+RANKED_MODE = "RoomMode_RANK_BOMB"  # 网站「排位」页签对应的模式
 
 # (起始段位, 结束段位, 名称, 小段位)，与网站段位表一致
 TIERS = [
@@ -270,16 +271,25 @@ def _season_text(season):
     return None
 
 
+def _ranked_mode(profile):
+    """网站「排位」页签取的是排位爆破模式，不是全部模式的 summary。"""
+    for mode in profile.get("modes") or []:
+        if mode.get("mode") == RANKED_MODE and (mode.get("rounds") or 0) > 0:
+            return mode
+    return None
+
+
 def to_row(name, data, note=None):
-    player = data["profile"]["player"]
-    rank = data["profile"]["rank"]
-    summary = data["profile"]["summary"]
-    round_damage = summary.get("roundAveDamage")
+    profile = data["profile"]
+    player = profile["player"]
+    rank = profile["rank"]
+    ranked = _ranked_mode(profile) or {}
+    round_damage = ranked.get("roundAveDamage")
     # 接口里历史/赛季最高字段偶尔为空，回退到当前段位
     season = _highest(rank.get("topSegment"), rank.get("segment"))
     best = _highest(rank.get("historicalSegment"), season)
-    kd = summary.get("kd")
-    win_rate = summary.get("winRate")
+    kd = ranked.get("kd")
+    win_rate = ranked.get("winRate")
     # 奇点（segment 30）有全服名次，带上“S几 第几名”
     best_label = tier_label(best)
     pos = rank.get("historicalSegmentPos")
@@ -291,7 +301,7 @@ def to_row(name, data, note=None):
         "level": player.get("level"),
         "kd": round(kd, 2) if kd is not None else None,
         "round_damage": round(round_damage, 1) if round_damage is not None else None,
-        "rounds": summary.get("rounds"),
+        "rounds": ranked.get("rounds"),
         "win_rate": round(win_rate * 100, 1) if win_rate is not None else None,
         "privacy": privacy_label(player.get("privacyStatus")),
         "best": best_label,
@@ -299,14 +309,18 @@ def to_row(name, data, note=None):
         "note": note,
         "error": None,
         "warning": data.get("_warning"),
+        "no_ranked": not ranked,
     }
 
 
 def build_share_text(rows, time_text):
-    lines = [f"【KLBQ赛前分析 {time_text}】"]
+    lines = [f"【KLBQ赛前分析 排位 {time_text}】"]
     for index, row in enumerate(rows, start=1):
         if row.get("error"):
             lines.append(f"{index}. {row['name']}｜查询失败：{row['error']}")
+            continue
+        if row.get("no_ranked"):
+            lines.append(f"{index}. {row['name']}｜UID {row['uid']}｜本赛季无排位爆破数据")
             continue
         damage = row["round_damage"] if row["round_damage"] is not None else "-"
         win_rate = row.get("win_rate")

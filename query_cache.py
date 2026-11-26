@@ -6,6 +6,7 @@ import storage
 
 CACHE_HOURS = 12
 MAX_ITEMS = 500
+CACHE_VERSION = 2  # 2 起只缓存“排位爆破”口径的数据
 FILE_NAME = "cache.json"
 
 
@@ -30,7 +31,7 @@ def get(name, uid=None):
     if not name:
         return None
     entry = _load().get(name)
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or entry.get("version") != CACHE_VERSION:
         return None
     try:
         saved = datetime.fromisoformat(entry.get("time") or "")
@@ -51,7 +52,8 @@ def put(name, row):
     if not name or not isinstance(row, dict) or row.get("error"):
         return
     data = _load()
-    data[name] = {"time": _now().isoformat(timespec="seconds"), "row": row}
+    data[name] = {"version": CACHE_VERSION,
+                  "time": _now().isoformat(timespec="seconds"), "row": row}
     _prune(data)
     try:
         _file().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -63,6 +65,9 @@ def _prune(data):
     limit = _now() - timedelta(hours=CACHE_HOURS)
     stale = []
     for key, entry in data.items():
+        if entry.get("version") != CACHE_VERSION:
+            stale.append(key)
+            continue
         try:
             saved = datetime.fromisoformat(entry.get("time") or "")
         except (AttributeError, TypeError, ValueError):

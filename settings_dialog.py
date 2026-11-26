@@ -1,19 +1,23 @@
-"""设置对话框：LLM 接口配置、连接测试与窗口选项。"""
-import ctypes
+"""设置对话框：外观、通用、LLM 接口与关于。"""
 import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QPushButton, QVBoxLayout,
+    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout,
+    QWidget,
 )
 
 import cursor_theme
 import llm_ocr
 import settings
+import storage
+import theme
+from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, VERSION
+from theme_widgets import ColorSwatches, ThemeModeCards
 
 
 def _resource(name):
@@ -32,49 +36,185 @@ class _Bridge(QObject):
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        config = settings.load()
+        self._mode = config["theme_mode"]
+        self._accent = config["accent"]
+        self._pal = theme.palette(self._mode, self._accent)
+        self._status_text = "尚未测试连接"
+        self._status_kind = "muted"
+        self._busy = False
         self.setWindowTitle("设置")
         self.setModal(True)
-        self.setMinimumWidth(660)
-        self._busy = False
+        self.resize(880, 600)
+        self.setMinimumSize(840, 540)
+
         self._bridge = _Bridge()
         self._bridge.models_ready.connect(self._on_models)
         self._bridge.models_failed.connect(self._on_models_failed)
         self._bridge.test_ready.connect(self._on_test_ready)
         self._bridge.test_failed.connect(self._on_test_failed)
+
         self._build()
         self._load_fields()
-        self._apply_dark_titlebar()
+        self._apply_palette(self._pal)
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._system_scheme_changed)
 
+    # 搭建 ----------------------------------------------------------------
     def _build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 16)
-        root.setSpacing(14)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        gear = QLabel()
-        pixmap = QIcon(str(_resource("DakanuQuery.ico"))).pixmap(56, 56)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._appearance_page())
+        self.stack.addWidget(self._general_page())
+        self.stack.addWidget(self._llm_page())
+        self.stack.addWidget(self._about_page())
+
+        root.addWidget(self._sidebar())
+
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(28, 22, 28, 16)
+        layout.setSpacing(12)
+        layout.addWidget(self.stack, 1)
+        layout.addWidget(self._footer())
+        root.addWidget(content, 1)
+
+    def _sidebar(self):
+        side = QFrame()
+        side.setObjectName("settingsSidebar")
+        side.setFixedWidth(210)
+        layout = QVBoxLayout(side)
+        layout.setContentsMargins(18, 20, 18, 14)
+        layout.setSpacing(12)
+
+        brand = QHBoxLayout()
+        brand.setSpacing(9)
+        icon = QLabel()
+        pixmap = QIcon(str(_resource("DakanuQuery.ico"))).pixmap(64, 64)
         if not pixmap.isNull():
-            gear.setPixmap(pixmap.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio,
+            icon.setPixmap(pixmap.scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation))
-        head.addWidget(gear, 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
-        titles.setSpacing(2)
-        title = QLabel("LLM 识别设置")
-        title.setObjectName("dlgTitle")
-        desc = QLabel("勾选主界面的「LLM 识别」后，用下面的接口读取截图中的玩家名")
-        desc.setObjectName("hint")
-        titles.addWidget(title)
-        titles.addWidget(desc)
-        head.addLayout(titles)
-        head.addStretch(1)
-        root.addLayout(head)
+        titles.setSpacing(1)
+        name = QLabel(APP_NAME)
+        name.setObjectName("sidebarBrand")
+        sub = QLabel("设置")
+        sub.setObjectName("sidebarHint")
+        titles.addWidget(name)
+        titles.addWidget(sub)
+        brand.addWidget(icon)
+        brand.addLayout(titles)
+        brand.addStretch(1)
+        layout.addLayout(brand)
 
+        self.nav = QListWidget()
+        self.nav.setObjectName("settingsNav")
+        for text in ("外观", "通用", "LLM 识别", "关于"):
+            self.nav.addItem(text)
+        self.nav.setCurrentRow(0)
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        layout.addWidget(self.nav, 1)
+
+        version = QLabel(VERSION)
+        version.setObjectName("sidebarHint")
+        layout.addWidget(version)
+        return side
+
+    def _page(self, title, desc):
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        body = QWidget()
+        body.setObjectName("settingsPage")
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setSpacing(14)
+        heading = QLabel(title)
+        heading.setObjectName("pageTitle")
+        sub = QLabel(desc)
+        sub.setObjectName("pageDesc")
+        sub.setWordWrap(True)
+        layout.addWidget(heading)
+        layout.addWidget(sub)
+        scroll.setWidget(body)
+        return scroll, layout
+
+    @staticmethod
+    def _section(text):
+        label = QLabel(text)
+        label.setObjectName("settingsSection")
+        return label
+
+    @staticmethod
+    def _card():
         card = QFrame()
-        card.setObjectName("card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(18, 16, 18, 16)
-        card_layout.setSpacing(10)
+        card.setObjectName("settingsCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        return card, layout
+
+    def _appearance_page(self):
+        page, layout = self._page("外观", "选择界面明暗和强调色，修改会立即预览。")
+        layout.addWidget(self._section("主题模式"))
+        self.mode_cards = ThemeModeCards()
+        layout.addWidget(self.mode_cards)
+        layout.addWidget(self._section("主题色"))
+        self.swatches = ColorSwatches()
+        layout.addWidget(self.swatches)
+        hint = QLabel("默认跟随系统。首页右上角也可以快速切换深浅色。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch(1)
+        self.mode_cards.modeChanged.connect(self._preview)
+        self.swatches.accentChanged.connect(self._preview)
+        return page
+
+    def _general_page(self):
+        page, layout = self._page("通用", "窗口行为和本地数据。")
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("窗口"))
+        self.tray_box = QCheckBox("最小化到托盘")
+        check_icon = _resource("check.png")
+        if check_icon.exists():
+            self.tray_box.setStyleSheet(
+                'QCheckBox::indicator:checked { image: url("%s"); }'
+                % str(check_icon).replace("\\", "/"))
+        hint = QLabel("勾选后最小化会收进系统托盘，双击托盘图标恢复；不勾选时正常最小化到任务栏。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        card_layout.addWidget(self.tray_box)
+        card_layout.addWidget(hint)
+        layout.addWidget(card)
+
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("本地数据"))
+        self.data_label = QLabel(str(storage.data_folder()))
+        self.data_label.setObjectName("hint")
+        self.data_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.data_label.setWordWrap(True)
+        card_layout.addWidget(self.data_label)
+        open_btn = _button("打开存储目录", "ghost")
+        open_btn.clicked.connect(self._open_data_folder)
+        card_layout.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _llm_page(self):
+        page, layout = self._page(
+            "LLM 识别", "勾选主界面的「LLM 识别」后，用下面的接口读取截图中的玩家名。")
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("接口"))
         form = QGridLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(10)
@@ -98,11 +238,6 @@ class SettingsDialog(QDialog):
         self.model_list.itemDoubleClicked.connect(self._choose_model)
         self.model_list.hide()
 
-        self.status_label = QLabel("尚未测试连接")
-        self.status_label.setObjectName("settingsStatus")
-        self.status_label.setWordWrap(True)
-        self.status_label.setMinimumWidth(300)
-
         form.addWidget(self._label("接口地址"), 0, 0)
         form.addWidget(self.base_edit, 0, 1, 1, 2)
         form.addWidget(self._label("API 密钥"), 1, 0)
@@ -113,50 +248,126 @@ class SettingsDialog(QDialog):
         form.addWidget(self.fetch_btn, 2, 2, Qt.AlignmentFlag.AlignLeft)
         form.addWidget(self.model_list, 3, 1, 1, 2)
         card_layout.addLayout(form)
+        layout.addWidget(card)
+
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("连接测试"))
+        self.status_label = QLabel()
+        self.status_label.setObjectName("settingsStatus")
+        self.status_label.setWordWrap(True)
+        self.status_label.setMinimumWidth(300)
         test_row = QHBoxLayout()
         test_row.setSpacing(12)
         test_row.addWidget(self.test_btn)
         test_row.addWidget(self.status_label, 1)
         card_layout.addLayout(test_row)
-        hint = QLabel("接口需兼容 OpenAI 的 /chat/completions 与 /models")
+        hint = QLabel("接口需兼容 OpenAI 的 /chat/completions 与 /models。")
         hint.setObjectName("hint")
+        hint.setWordWrap(True)
         card_layout.addWidget(hint)
-        root.addWidget(card)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        self._set_status("尚未测试连接")
+        return page
 
-        window_card = QFrame()
-        window_card.setObjectName("card")
-        window_layout = QVBoxLayout(window_card)
-        window_layout.setContentsMargins(18, 14, 18, 14)
-        window_layout.setSpacing(8)
-        window_title = QLabel("窗口")
-        window_title.setObjectName("section")
-        self.tray_box = QCheckBox("最小化到托盘")
-        check_icon = _resource("check.png")
-        if check_icon.exists():
-            self.tray_box.setStyleSheet(
-                'QCheckBox::indicator:checked { image: url("%s"); }'
-                % str(check_icon).replace("\\", "/"))
-        tray_hint = QLabel("勾选后最小化会收进系统托盘，双击托盘图标恢复；不勾选时正常最小化到任务栏。")
-        tray_hint.setObjectName("hint")
-        tray_hint.setWordWrap(True)
-        window_layout.addWidget(window_title)
-        window_layout.addWidget(self.tray_box)
-        window_layout.addWidget(tray_hint)
-        root.addWidget(window_card)
+    def _about_page(self):
+        page, layout = self._page("关于", "版本信息、开源仓库与数据来源。")
+        card, card_layout = self._card()
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        icon = QLabel()
+        pixmap = QIcon(str(_resource("DakanuQuery.ico"))).pixmap(96, 96)
+        if not pixmap.isNull():
+            icon.setPixmap(pixmap.scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
+        titles = QVBoxLayout()
+        titles.setSpacing(3)
+        name = QLabel(APP_NAME)
+        name.setObjectName("aboutName")
+        meta = QLabel(f"{VERSION} · GPL-3.0 开源")
+        meta.setObjectName("hint")
+        titles.addWidget(name)
+        titles.addWidget(meta)
+        row.addWidget(icon)
+        row.addLayout(titles)
+        row.addStretch(1)
+        card_layout.addLayout(row)
+        layout.addWidget(card)
 
-        footer = QHBoxLayout()
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("链接"))
+        self.github_icon = QLabel()
+        github_titles = QVBoxLayout()
+        github_titles.setSpacing(2)
+        github_name = QLabel("GitHub 开源仓库")
+        github_name.setObjectName("settingsSection")
+        github_url = QLabel(GITHUB_URL)
+        github_url.setObjectName("hint")
+        github_url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        github_titles.addWidget(github_name)
+        github_titles.addWidget(github_url)
+        github_open = _button("打开", "link")
+        github_open.clicked.connect(lambda: self._open_url(GITHUB_URL))
+        github_row = QHBoxLayout()
+        github_row.setSpacing(12)
+        github_row.addWidget(self.github_icon)
+        github_row.addLayout(github_titles, 1)
+        github_row.addWidget(github_open)
+        card_layout.addLayout(github_row)
+
+        self.dakanu_icon = QLabel()
+        dakanu_titles = QVBoxLayout()
+        dakanu_titles.setSpacing(2)
+        dakanu_name = QLabel("dakanu.com")
+        dakanu_name.setObjectName("settingsSection")
+        dakanu_desc = QLabel("战绩数据来源，感谢其公开接口")
+        dakanu_desc.setObjectName("hint")
+        dakanu_titles.addWidget(dakanu_name)
+        dakanu_titles.addWidget(dakanu_desc)
+        dakanu_open = _button("打开", "link")
+        dakanu_open.clicked.connect(lambda: self._open_url(DAKANU_URL))
+        dakanu_row = QHBoxLayout()
+        dakanu_row.setSpacing(12)
+        dakanu_row.addWidget(self.dakanu_icon)
+        dakanu_row.addLayout(dakanu_titles, 1)
+        dakanu_row.addWidget(dakanu_open)
+        card_layout.addLayout(dakanu_row)
+        layout.addWidget(card)
+
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("致谢"))
+        thanks = QLabel(
+            "本程序的战绩数据来自 dakanu.com 的公开接口，感谢站方长期维护。"
+            "程序与 dakanu.com 无隶属关系。")
+        thanks.setObjectName("hint")
+        thanks.setWordWrap(True)
+        card_layout.addWidget(thanks)
+        license_btn = _button("查看 GPL-3.0 开源协议", "link")
+        license_btn.clicked.connect(lambda: self._open_url(LICENSE_URL))
+        card_layout.addWidget(license_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _footer(self):
+        footer = QFrame()
+        footer.setObjectName("settingsFooter")
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(0, 12, 0, 0)
+        layout.setSpacing(8)
         self.reset_btn = _button("恢复默认", "ghost")
         self.reset_btn.clicked.connect(self._reset)
-        footer.addWidget(self.reset_btn)
-        footer.addStretch(1)
-        cancel_btn = _button("取消")
-        cancel_btn.clicked.connect(self.reject)
-        save_btn = _button("保存", "primary")
-        save_btn.clicked.connect(self._save)
-        footer.addWidget(cancel_btn)
-        footer.addWidget(save_btn)
-        root.addLayout(footer)
+        layout.addWidget(self.reset_btn)
+        layout.addStretch(1)
+        cancel = _button("取消")
+        cancel.clicked.connect(self.reject)
+        save = _button("保存", "primary")
+        save.clicked.connect(self._save)
+        layout.addWidget(cancel)
+        layout.addWidget(save)
+        return footer
 
+    # 字段 ----------------------------------------------------------------
     @staticmethod
     def _label(text):
         label = QLabel(text)
@@ -178,6 +389,11 @@ class SettingsDialog(QDialog):
         self.key_edit.setText(config["api_key"])
         self.model_edit.setText(config["model"])
         self.tray_box.setChecked(config["minimize_to_tray"])
+        self._mode = config["theme_mode"]
+        self._accent = config["accent"]
+        self.mode_cards.set_mode(self._mode)
+        self.swatches.set_accent(self._accent)
+        self._pal = theme.palette(self._mode, self._accent)
 
     def _current(self):
         return {
@@ -185,20 +401,54 @@ class SettingsDialog(QDialog):
             "api_key": self.key_edit.text().strip(),
             "model": self.model_edit.text().strip(),
             "minimize_to_tray": self.tray_box.isChecked(),
+            "theme_mode": self.mode_cards.mode(),
+            "accent": self.swatches.accent(),
         }
+
+    def _system_scheme_changed(self, *_):
+        if self.mode_cards.mode() == "system":
+            self._preview()
+
+    def _preview(self, *_):
+        self._mode = self.mode_cards.mode()
+        self._accent = self.swatches.accent()
+        self._pal = theme.palette(self._mode, self._accent)
+        parent = self.parent()
+        if hasattr(parent, "preview_theme"):
+            parent.preview_theme(self._mode, self._accent)
+        else:
+            app = QApplication.instance()
+            if app is not None:
+                theme.apply(app, self._pal)
+        self._apply_palette(self._pal)
+
+    def _apply_palette(self, pal):
+        self._pal = pal
+        self.mode_cards.set_palette(pal)
+        self.swatches.set_palette(pal)
+        if hasattr(self, "github_icon"):
+            self.github_icon.setPixmap(
+                theme.tinted_icon(_resource("github.png"), pal["text_dim"]).pixmap(20, 20))
+            self.dakanu_icon.setPixmap(
+                theme.tinted_icon(_resource("globe.png"), pal["link"]).pixmap(20, 20))
+        self._set_status(self._status_text, self._status_kind)
+        theme.apply_titlebar(self, pal)
 
     def _validate(self):
         config = self._current()
         if not config["base_url"].startswith(("http://", "https://")):
+            self.nav.setCurrentRow(2)
             self._set_status("接口地址需要以 http:// 或 https:// 开头", "error")
             self.base_edit.setFocus()
             return None
         if not config["model"]:
+            self.nav.setCurrentRow(2)
             self._set_status("请填写模型 ID", "error")
             self.model_edit.setFocus()
             return None
         return config
 
+    # LLM 交互 ------------------------------------------------------------
     def _toggle_key(self):
         hidden = self.key_edit.echoMode() == QLineEdit.EchoMode.Password
         self.key_edit.setEchoMode(
@@ -237,7 +487,6 @@ class SettingsDialog(QDialog):
                 self.model_list.setCurrentRow(index)
                 break
         self._set_status(f"获取到 {len(models)} 个模型，双击列表即可选用", "ok")
-        self.adjustSize()
 
     def _on_models_failed(self, message):
         self._set_busy(False)
@@ -247,7 +496,6 @@ class SettingsDialog(QDialog):
         self.model_edit.setText(item.text())
         self.model_list.hide()
         self._set_status(f"已选择模型 {item.text()}", "ok")
-        self.adjustSize()
 
     def _test(self):
         if self._busy:
@@ -281,11 +529,20 @@ class SettingsDialog(QDialog):
             self._set_status(message, "busy")
 
     def _set_status(self, text, kind="muted"):
-        colors = {"muted": "#8E8E8E", "busy": "#FFD56B", "ok": "#6CCB5F", "error": "#FF99A4"}
-        self.status_label.setText("● " + text)
-        self.status_label.setStyleSheet(
-            f"color: {colors.get(kind, colors['muted'])}; font-size: 12px;")
+        self._status_text = text
+        self._status_kind = kind
+        colors = {
+            "muted": self._pal["text_dim"],
+            "busy": self._pal["warn"],
+            "ok": self._pal["success"],
+            "error": self._pal["danger"],
+        }
+        if hasattr(self, "status_label"):
+            self.status_label.setText("● " + text)
+            self.status_label.setStyleSheet(
+                f"color: {colors.get(kind, colors['muted'])}; font-size: 12px;")
 
+    # 动作 ----------------------------------------------------------------
     def _reset(self):
         config = settings.defaults()
         self.base_edit.setText(config["base_url"])
@@ -293,7 +550,10 @@ class SettingsDialog(QDialog):
         self.model_edit.setText(config["model"])
         self.tray_box.setChecked(False)
         self.model_list.hide()
+        self.mode_cards.set_mode(config["theme_mode"])
+        self.swatches.set_accent(config["accent"])
         self._set_status("已恢复默认值，点击保存后生效", "muted")
+        self._preview()
 
     def _save(self):
         config = self._validate()
@@ -302,13 +562,16 @@ class SettingsDialog(QDialog):
         settings.save(config)
         self.accept()
 
-    def _apply_dark_titlebar(self):
-        try:
-            hwnd = int(self.winId())
-            value = ctypes.c_int(1)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), 4)
-        except (AttributeError, OSError):
-            pass
+    def _open_data_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(storage.data_folder())))
+
+    @staticmethod
+    def _open_url(url):
+        QDesktopServices.openUrl(QUrl(url))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        theme.apply_titlebar(self, self._pal)
 
 
 def _button(text, kind=None):

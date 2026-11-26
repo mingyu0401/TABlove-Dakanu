@@ -16,6 +16,7 @@ import query_cache  # noqa: E402
 import recognizer  # noqa: E402
 import settings  # noqa: E402
 import storage  # noqa: E402
+import theme  # noqa: E402
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "sample_scoreboard_clean.webp")
 SAMPLE_SMALL = os.path.join(os.path.dirname(__file__), "sample_scoreboard_blue_top.webp")
@@ -58,14 +59,34 @@ class ToRowTest(unittest.TestCase):
             "profile": {
                 "player": {"id": "50792260", "nickname": "想吃小馄饨", "level": 85, "privacyStatus": "open"},
                 "rank": {"segment": 25, "topSegment": None, "historicalSegment": None},
-                "summary": {"rounds": 38, "roundAveDamage": 221.2, "kd": 1.2925, "winRate": 0.5321},
+                "summary": {"rounds": 82, "roundAveDamage": 300.0, "kd": 1.2925, "winRate": 0.60},
+                "modes": [
+                    {"mode": "RoomMode_RANK_BOMB", "rounds": 38, "winRate": 0.5263,
+                     "kd": 0.896, "roundAveDamage": 265.0},
+                ],
             }
         }
         row = dakanu_api.to_row("想吃小馄饨", data)
         self.assertEqual(row["best"], "禁闭夸克 IV")
         self.assertEqual(row["season_best"], "禁闭夸克 IV")
-        self.assertEqual(row["kd"], 1.29)
-        self.assertEqual(row["win_rate"], 53.2)
+        self.assertEqual(row["kd"], 0.9)
+        self.assertEqual(row["win_rate"], 52.6)
+        self.assertEqual(row["rounds"], 38)
+        self.assertFalse(row["no_ranked"])
+
+    def test_no_ranked_data_does_not_fall_back_to_overall(self):
+        data = {
+            "profile": {
+                "player": {"id": "1", "nickname": "甲", "level": 10, "privacyStatus": "open"},
+                "rank": {"segment": 1, "topSegment": None, "historicalSegment": None},
+                "summary": {"rounds": 82, "roundAveDamage": 300.0, "kd": 1.9, "winRate": 0.60},
+                "modes": [],
+            }
+        }
+        row = dakanu_api.to_row("甲", data)
+        self.assertTrue(row["no_ranked"])
+        self.assertIsNone(row["kd"])
+        self.assertIsNone(row["rounds"])
 
 
 class PrivacyLabelTest(unittest.TestCase):
@@ -95,7 +116,7 @@ class ShareTextTest(unittest.TestCase):
         self.assertEqual(
             text.splitlines(),
             [
-                "【KLBQ赛前分析 2026-11-25 14:05】",
+                "【KLBQ赛前分析 排位 2026-11-25 14:05】",
                 "1. 想吃小馄饨｜UID 50792260｜等级 85｜KD 1.29｜回合伤害 232.2｜场次 15｜胜率 53.3%"
                 "｜隐私保护：否｜最高段位 自由中子 I｜本赛季 未定级",
                 "2. 雪香来｜查询失败：游戏查询服务超时",
@@ -148,11 +169,27 @@ class SettingsTest(unittest.TestCase):
 
     def test_round_trip(self):
         settings.save({"base_url": " http://127.0.0.1:1/v1 ", "api_key": " k ",
-                       "model": " m ", "minimize_to_tray": True})
+                       "model": " m ", "minimize_to_tray": True,
+                       "theme_mode": "light", "accent": "pink"})
         self.assertEqual(settings.load(), {
             "base_url": "http://127.0.0.1:1/v1", "api_key": "k",
             "model": "m", "minimize_to_tray": True,
+            "theme_mode": "light", "accent": "pink",
         })
+
+
+class ThemeTest(unittest.TestCase):
+    def test_palettes_and_qss(self):
+        for mode in ("light", "dark"):
+            pal = theme.palette(mode, "pink")
+            self.assertEqual(pal["mode"], mode)
+            self.assertEqual(pal["accent"], "#FF7AB6")
+            qss = theme.build_qss(pal)
+            self.assertIn(pal["bg_top"], qss)
+            self.assertNotIn("$", qss)
+
+    def test_unknown_accent_falls_back(self):
+        self.assertEqual(theme.accent("missing")["key"], "cyan")
 
 
 class LlmModelsTest(unittest.TestCase):
@@ -232,6 +269,13 @@ class QueryCacheTest(unittest.TestCase):
         self.assertEqual(query_cache.get("甲"), row)
         self.assertEqual(query_cache.get("甲", "1"), row)
         self.assertIsNone(query_cache.get("甲", "2"))
+
+    def test_legacy_entries_are_ignored(self):
+        row = {"name": "甲", "uid": "1"}
+        path = self._folder() / "cache.json"
+        path.write_text(json.dumps({"甲": {"time": "2099-01-01T00:00:00", "row": row}},
+                                   ensure_ascii=False), encoding="utf-8")
+        self.assertIsNone(query_cache.get("甲"))
 
     def test_expired_entry_ignored(self):
         now = datetime(2026, 11, 26, 12, 0, 0)

@@ -10,15 +10,20 @@ from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageGrab
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEasingCurve, QEvent, QObject, QPropertyAnimation, QSize, Qt, QTimer, QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
-    QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut,
+    QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
-    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSystemTrayIcon,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QGraphicsOpacityEffect, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QListWidget, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSizePolicy, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 import cursor_theme
@@ -29,16 +34,10 @@ import query_cache
 import recognizer
 import settings
 import storage
+import theme
+from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, VERSION
 from settings_dialog import SettingsDialog
-
-APP_NAME = "KLBQ赛前分析"
-VERSION = "v1.01"
-TEXT = "#FFFFFF"
-MUTED = "#8E8E8E"
-ACCENT = "#4CC2FF"
-DANGER = "#FF99A4"
-SUCCESS = "#6CCB5F"
-WARN = "#FFD56B"
+from theme_widgets import ThemeSwitch
 
 COLUMNS = [
     ("#", 40, "c"),
@@ -58,87 +57,6 @@ NAME_COL = 1
 UID_COL = 2
 STATUS_COL = 11
 RETRY_WAITS = (5, 10, 15)  # 单个玩家失败后的自动重试间隔，长度即重试次数
-# 行出现/变更时短暂扫过的背景色（暗彩虹，保证文字可读）
-FLASH_COLORS = ["#3b2f6b", "#2c3f8f", "#1f6f6a", "#5c6420", "#8a4322", "#7a2450", "#4d247a"]
-
-STYLE = """
-QWidget { color: #E6E6E6; font-family: "Microsoft YaHei UI", "Segoe UI"; }
-QWidget#root { background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 #242424, stop:1 #1B1B1B); }
-QLabel#title { font-size: 24px; font-weight: 600; color: #FFFFFF; }
-QLabel#desc { font-size: 12px; color: #8E8E8E; }
-QLabel#section { font-size: 13px; font-weight: 600; color: #E6E6E6; }
-QLabel#hint { font-size: 12px; color: #8E8E8E; }
-QLabel#footerStatus { font-size: 12px; color: #C6C6C6; }
-QLabel#version { font-size: 12px; color: #8E8E8E; }
-QFrame#card { background: #2B2B2B; border: 1px solid #383838; border-radius: 8px; }
-QFrame#footer { background: #2B2B2B; border: 1px solid #383838; border-radius: 8px; }
-QPushButton { background: #323232; color: #E6E6E6; border: 1px solid #424242; border-radius: 5px;
-              padding: 0 14px; min-height: 32px; font-size: 13px; }
-QPushButton:hover { background: #3C3C3C; }
-QPushButton:pressed { background: #484848; }
-QPushButton:disabled { color: #6E6E6E; background: #2A2A2A; border-color: #383838; }
-QPushButton[kind="primary"] { background: #4CC2FF; color: #002538; border: 0; font-weight: 600; padding: 0 18px; }
-QPushButton[kind="primary"]:hover { background: #63CBFF; }
-QPushButton[kind="primary"]:pressed { background: #3FAFDE; }
-QPushButton[kind="primary"]:disabled { background: #2E3B42; color: #6E7B82; }
-QPushButton[kind="ghost"] { background: transparent; border: 0; color: #4CC2FF; min-height: 28px; padding: 0 8px; }
-QPushButton[kind="ghost"]:hover { background: #272727; border-radius: 5px; }
-QPushButton[kind="ghost"]:disabled { color: #5B6670; background: transparent; }
-QPushButton[kind="danger"] { color: #FF99A4; }
-QPushButton[kind="danger"]:disabled { color: #6E6E6E; }
-QCheckBox { font-size: 13px; color: #C6C6C6; spacing: 8px; }
-QCheckBox:disabled { color: #6E6E6E; }
-QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px;
-                       background: #2A2A2A; border: 1px solid #4A4A4A; }
-QCheckBox::indicator:hover { border-color: #6E6E6E; }
-QCheckBox::indicator:checked { background: #4CC2FF; border-color: #4CC2FF; }
-QPushButton#addRow { background: transparent; border: 1px dashed #4A4A4A; color: #C6C6C6; border-radius: 8px; min-height: 36px; }
-QPushButton#addRow:hover { background: #313131; border-color: #4CC2FF; color: #FFFFFF; }
-QPushButton#addRow:disabled { border-color: #3A3A3A; color: #6E6E6E; background: transparent; }
-QListWidget { background: #232323; border: 1px solid #383838; border-radius: 8px; padding: 4px;
-              outline: none; font-size: 12px; }
-QListWidget::item { padding: 9px 8px; border-radius: 6px; color: #C6C6C6; }
-QListWidget::item:hover { background: #313131; }
-QListWidget::item:selected { background: #1F4A5F; color: #FFFFFF; }
-QTableWidget { background: #232323; alternate-background-color: #272727; border: 0; border-radius: 8px;
-               gridline-color: transparent; selection-background-color: #1F4A5F; selection-color: #FFFFFF;
-               font-size: 13px; }
-QTableWidget::item { padding: 0 6px; border: 0; }
-QTableWidget::item:selected { background: #1F4A5F; color: #FFFFFF; }
-QHeaderView::section { background: #2B2B2B; color: #C6C6C6; padding: 7px 6px; border: 0;
-                       border-right: 1px solid #3A3A3A; border-bottom: 1px solid #3A3A3A;
-                       font-size: 12px; font-weight: 600; }
-QHeaderView::section:hover { background: #333333; }
-QTableCornerButton::section { background: #2B2B2B; border: 0; }
-QPlainTextEdit { background: #1F1F1F; border: 1px solid #383838; border-radius: 8px; color: #C6C6C6;
-                 padding: 8px 10px; font-size: 12px; selection-background-color: #1F4A5F; }
-QLineEdit { background: #323232; color: #FFFFFF; border: 1px solid #4CC2FF; border-radius: 4px;
-            padding: 0 4px; selection-background-color: #245A73; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: #565656; border-radius: 4px; min-height: 28px; }
-QScrollBar::handle:vertical:hover { background: #6E6E6E; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: #565656; border-radius: 4px; min-width: 28px; }
-QScrollBar::handle:horizontal:hover { background: #6E6E6E; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
-QDialog { background: #242424; }
-QMessageBox { background: #2B2B2B; }
-QMessageBox QLabel { color: #E6E6E6; }
-QToolTip { background: #333333; color: #FFFFFF; border: 1px solid #424242; padding: 4px 8px; }
-QMenu { background: #2B2B2B; border: 1px solid #424242; padding: 4px; }
-QMenu::item { padding: 6px 24px; border-radius: 4px; }
-QMenu::item:selected { background: #1F4A5F; color: #FFFFFF; }
-QMenu::separator { height: 1px; background: #3A3A3A; margin: 4px 8px; }
-QLabel#dlgTitle { font-size: 18px; font-weight: 600; color: #FFFFFF; }
-QLabel#fieldLabel { font-size: 13px; color: #C6C6C6; }
-QLineEdit#settingsField { background: #323232; border: 1px solid #4A4A4A; border-radius: 5px;
-                          padding: 0 10px; min-height: 34px; font-size: 13px; }
-QLineEdit#settingsField:focus { border-color: #4CC2FF; }
-QLabel#settingsStatus { font-size: 12px; color: #8E8E8E; }
-"""
 
 
 def _text(value):
@@ -188,7 +106,11 @@ class MainWindow(QMainWindow):
         self.active_phase = 0
         self._updating = False
         self.ocr_token = 0
-        self.minimize_to_tray = settings.load()["minimize_to_tray"]
+        config = settings.load()
+        self.minimize_to_tray = config["minimize_to_tray"]
+        self.theme_mode = config["theme_mode"]
+        self.accent = config["accent"]
+        self.p = theme.palette(self.theme_mode, self.accent)
         self.tray = None
         self.tray_hint_shown = False
 
@@ -203,11 +125,15 @@ class MainWindow(QMainWindow):
         self.bridge.idle.connect(self._on_idle)
 
         self._build()
+        self.apply_theme()
         self._reset_slots(10)
         self._reload_history()
         self._update_buttons()
         self._fit_to_screen()
         self._setup_tray()
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._system_scheme_changed)
 
         self.active_timer = QTimer(self)
         self.active_timer.setInterval(90)
@@ -243,7 +169,7 @@ class MainWindow(QMainWindow):
         titles.setSpacing(2)
         title = QLabel(APP_NAME)
         title.setObjectName("title")
-        desc = QLabel("识别《卡拉彼丘》对战截图，查询 dakanu 玩家数据")
+        desc = QLabel("识别《卡拉彼丘》对战截图，查询 dakanu 排位数据")
         desc.setObjectName("desc")
         titles.addWidget(title)
         titles.addWidget(desc)
@@ -263,18 +189,19 @@ class MainWindow(QMainWindow):
             self.llm_box.setStyleSheet(
                 'QCheckBox::indicator:checked { image: url("%s"); }'
                 % check_icon.replace("\\", "/"))
-        self.settings_btn = self._button("设置", "ghost")
-        self.settings_btn.setToolTip("LLM 接口与窗口设置")
-        self.settings_btn.clicked.connect(self._open_settings)
+        self.theme_switch = ThemeSwitch()
+        self.theme_switch.set_mode(self.theme_mode)
         for button in (self.import_btn, self.paste_btn, self.text_btn):
             header.addWidget(button)
         header.addWidget(self.llm_box)
-        header.addWidget(self.settings_btn)
         header.addWidget(self.start_btn)
+        header.addSpacing(6)
+        header.addWidget(self.theme_switch)
         self.import_btn.clicked.connect(self._import_file)
         self.paste_btn.clicked.connect(self._paste_image)
         self.text_btn.clicked.connect(self._import_text)
         self.start_btn.clicked.connect(self._start_query)
+        self.theme_switch.modeChanged.connect(self._on_theme_switch)
         outer.addLayout(header)
 
         body = QHBoxLayout()
@@ -318,6 +245,9 @@ class MainWindow(QMainWindow):
         self.history_list.currentRowChanged.connect(self._on_history_select)
         self.open_dir_btn = self._button("打开存储目录", "ghost")
         self.open_dir_btn.clicked.connect(self._open_data_folder)
+        self.settings_btn = self._button("设置", "ghost")
+        self.settings_btn.setToolTip("外观、LLM 接口与窗口设置")
+        self.settings_btn.clicked.connect(self._open_settings)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.delete_history_btn = self._button("删除所选", "danger")
@@ -331,6 +261,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.history_list, 1)
         layout.addWidget(self.open_dir_btn)
         layout.addLayout(buttons)
+        layout.addWidget(self.settings_btn)
         return card
 
     def _table_card(self):
@@ -342,7 +273,7 @@ class MainWindow(QMainWindow):
         head = QHBoxLayout()
         title = QLabel("对战名单")
         title.setObjectName("section")
-        hint = QLabel("单击游戏名或 UID 可修改 · 拖动表头调整列宽")
+        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · 拖动表头调整列宽")
         hint.setObjectName("hint")
         head.addWidget(title)
         head.addStretch(1)
@@ -371,7 +302,9 @@ class MainWindow(QMainWindow):
             self.table.setColumnWidth(col, width)
             header_item = self.table.horizontalHeaderItem(col)
             header_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            header_item.setToolTip(label)
+            header_item.setToolTip(
+                f"{label}：本赛季排位爆破" if label in ("KD", "回合伤害", "场次", "胜率")
+                else label)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.verticalScrollBar().valueChanged.connect(self._position_active)
@@ -389,7 +322,8 @@ class MainWindow(QMainWindow):
         self.active_frame.setObjectName("activeRow")
         self.active_frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.active_frame.setStyleSheet(
-            f"QFrame#activeRow {{ border: 2px solid {ACCENT}; border-radius: 6px; background: transparent; }}")
+            "QFrame#activeRow { border: 2px solid %s; border-radius: 6px;"
+            " background: transparent; }" % self.p["accent"])
         self.active_frame.hide()
         return card
 
@@ -427,10 +361,25 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("准备就绪：导入截图，或直接填写游戏名 / UID")
         self.status_label.setObjectName("footerStatus")
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.credit_label = QLabel("数据来自 dakanu.com，感谢其公开接口")
+        self.credit_label.setObjectName("credit")
+        self.dakanu_btn = self._button("dakanu.com", "link")
+        self.dakanu_btn.setIcon(theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
+        self.dakanu_btn.setIconSize(QSize(14, 14))
+        self.dakanu_btn.clicked.connect(lambda: self._open_url(DAKANU_URL))
+        self.github_btn = self._button("", "icon")
+        self.github_btn.setFixedSize(28, 28)
+        self.github_btn.setIcon(theme.tinted_icon(resource_path("github.png"), self.p["text_dim"]))
+        self.github_btn.setIconSize(QSize(18, 18))
+        self.github_btn.setToolTip("GitHub 开源仓库")
+        self.github_btn.clicked.connect(lambda: self._open_url(GITHUB_URL))
         version = QLabel(VERSION)
         version.setObjectName("version")
         layout.addWidget(self.dot)
         layout.addWidget(self.status_label, 1)
+        layout.addWidget(self.credit_label)
+        layout.addWidget(self.dakanu_btn)
+        layout.addWidget(self.github_btn)
         layout.addWidget(version)
         self._set_status("准备就绪：导入截图，或直接填写游戏名 / UID")
         return footer
@@ -448,11 +397,11 @@ class MainWindow(QMainWindow):
     def _set_status(self, text, error=False):
         self.status_label.setText(text)
         if error:
-            dot_color = DANGER
-            self.status_label.setStyleSheet(f"color: {DANGER};")
+            dot_color = self.p["danger"]
+            self.status_label.setStyleSheet(f"color: {self.p['danger']};")
         else:
-            dot_color = ACCENT if (self.busy or self.recognizing) else SUCCESS
-            self.status_label.setStyleSheet("color: #C6C6C6;")
+            dot_color = self.p["accent"] if (self.busy or self.recognizing) else self.p["success"]
+            self.status_label.setStyleSheet(f"color: {self.p['status_text']};")
         self.dot.setStyleSheet(f"background: {dot_color}; border-radius: 4px;")
 
     def _update_buttons(self):
@@ -486,6 +435,8 @@ class MainWindow(QMainWindow):
                 status = "查询失败"
             elif row.get("warning"):
                 status = "更新未完成"
+            elif row.get("no_ranked"):
+                status = "无排位数据"
             elif row.get("note"):
                 status = "近似匹配"
             else:
@@ -533,28 +484,27 @@ class MainWindow(QMainWindow):
         self.cell_cache[(index, NAME_COL)] = values[NAME_COL].strip()
         self.cell_cache[(index, UID_COL)] = values[UID_COL].strip()
 
-    @staticmethod
-    def _status_color(status):
+    def _status_color(self, status):
         if status == "已完成":
-            return SUCCESS
-        if status in ("近似匹配", "更新未完成"):
-            return WARN
+            return self.p["success"]
+        if status in ("近似匹配", "更新未完成", "无排位数据"):
+            return self.p["warn"]
         if status == "查询失败":
-            return DANGER
+            return self.p["danger"]
         if status == "缓存":
-            return ACCENT
+            return self.p["accent"]
         if status.startswith(("查询中", "等待", "排队中", "识别中")):
-            return ACCENT
-        return MUTED
+            return self.p["accent"]
+        return self.p["text_dim"]
 
     def _text_color(self, col, row, status):
         if col == 0:
-            return MUTED
+            return self.p["text_dim"]
         if row.get("error"):
-            return DANGER
+            return self.p["danger"]
         if col == STATUS_COL:
             return self._status_color(status)
-        return TEXT
+        return self.p["text"]
 
     def _set_cell(self, index, col, text):
         item = self.table.item(index, col)
@@ -578,7 +528,7 @@ class MainWindow(QMainWindow):
         finally:
             self._updating = False
         row = self.rows.get(index) or {}
-        color = DANGER if (error or row.get("error")) else self._status_color(text)
+        color = self.p["danger"] if (error or row.get("error")) else self._status_color(text)
         item.setForeground(QBrush(QColor(color)))
 
     def _cell_text(self, index, col):
@@ -659,10 +609,10 @@ class MainWindow(QMainWindow):
         def step(frame):
             if self.flash_tokens.get(index) != token or index >= self.table.rowCount():
                 return
-            if frame >= len(FLASH_COLORS):
+            if frame >= len(self.p["flash"]):
                 self._restore_row(index)
                 return
-            color = QBrush(QColor(FLASH_COLORS[frame]))
+            color = QBrush(QColor(self.p["flash"][frame]))
             for col in range(len(COLUMNS)):
                 item = self.table.item(index, col)
                 if item is not None:
@@ -912,7 +862,7 @@ class MainWindow(QMainWindow):
         shortcut = QShortcut(QKeySequence("Ctrl+Return"), dialog)
         shortcut.activated.connect(commit)
         dialog.resize(480, 400)
-        self._apply_dark_titlebar(dialog)
+        theme.apply_titlebar(dialog, self.p)
         edit.setFocus()
         dialog.exec()
 
@@ -1310,23 +1260,125 @@ class MainWindow(QMainWindow):
         box.setText("确定清空全部查询历史吗？")
         confirm = box.addButton("清空", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        theme.apply_titlebar(box, self.p)
         box.exec()
         if box.clickedButton() is confirm:
             history.save([])
             self._reload_history()
             self._set_status("查询历史已清空")
 
+    # 主题 ----------------------------------------------------------------
+    def apply_theme(self, mode=None, accent=None, animate=False):
+        if animate and self.isVisible():
+            self._fade_theme()
+        if mode is not None:
+            self.theme_mode = mode
+        if accent is not None:
+            self.accent = accent
+        self.p = theme.palette(self.theme_mode, self.accent)
+        app = QApplication.instance()
+        if app is not None:
+            theme.apply(app, self.p)
+        if hasattr(self, "theme_switch"):
+            self.theme_switch.set_palette(self.p)
+            if self.theme_switch.mode() != self.theme_mode:
+                self.theme_switch.set_mode(self.theme_mode)
+        if hasattr(self, "active_frame"):
+            self.active_frame.setStyleSheet(
+                "QFrame#activeRow { border: 2px solid %s; border-radius: 6px;"
+                " background: transparent; }" % self.p["accent"])
+        if hasattr(self, "github_btn"):
+            self.github_btn.setIcon(
+                theme.tinted_icon(resource_path("github.png"), self.p["text_dim"]))
+            self.dakanu_btn.setIcon(
+                theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
+        self._refresh_theme_rows()
+        if hasattr(self, "status_label"):
+            self._set_status(self.status_label.text())
+        theme.apply_titlebar(self, self.p)
+
+    def preview_theme(self, mode, accent):
+        self.apply_theme(mode, accent)
+
+    def _on_theme_switch(self, mode):
+        self.apply_theme(mode, self.accent, animate=True)
+        config = settings.load()
+        config["theme_mode"] = mode
+        settings.save(config)
+
+    def _fade_theme(self):
+        """截屏盖住旧界面后淡出，模仿网页主题切换的过渡。"""
+        previous = getattr(self, "_theme_fade_widget", None)
+        if previous is not None:
+            try:
+                previous.hide()
+                previous.deleteLater()
+            except RuntimeError:
+                pass
+        overlay = QLabel(self)
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        overlay.setPixmap(self.grab())
+        overlay.setGeometry(self.rect())
+        overlay.show()
+        overlay.raise_()
+        effect = QGraphicsOpacityEffect(overlay)
+        overlay.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", overlay)
+        animation.setDuration(220)
+        animation.setStartValue(1.0)
+        animation.setEndValue(0.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def cleanup():
+            if getattr(self, "_theme_fade_widget", None) is overlay:
+                self._theme_fade_widget = None
+                self._theme_fade_animation = None
+            overlay.deleteLater()
+
+        animation.finished.connect(cleanup)
+        animation.start()
+        self._theme_fade_widget = overlay
+        self._theme_fade_animation = animation
+
+    def _system_scheme_changed(self, *_):
+        if self.theme_mode == "system":
+            self.apply_theme()
+
+    def _refresh_theme_rows(self):
+        if not hasattr(self, "table"):
+            return
+        for index in range(self.table.rowCount()):
+            row = self.rows.get(index)
+            if row is not None:
+                self._set_row(index, row)
+            else:
+                status = self._cell_text(index, STATUS_COL) or None
+                self._set_row(index, {"name": self._cell_text(index, NAME_COL),
+                                      "uid": self._cell_text(index, UID_COL)}, status)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        theme.apply_titlebar(self, self.p)
+
     # 设置与托盘 ----------------------------------------------------------
     def _open_settings(self):
+        original = (self.theme_mode, self.accent)
         dialog = SettingsDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             config = settings.load()
             self.minimize_to_tray = config["minimize_to_tray"]
+            self.apply_theme(config["theme_mode"], config["accent"])
             self._setup_tray()
             if not self.minimize_to_tray and not self.isVisible():
                 self.showNormal()
             self.llm_box.setToolTip(f"勾选后使用 LLM 识别（{config['model']}）")
             self._set_status("设置已保存")
+        else:
+            self.apply_theme(*original)
+
+    @staticmethod
+    def _open_url(url):
+        QDesktopServices.openUrl(QUrl(url))
 
     def _setup_tray(self):
         if not self.minimize_to_tray or not QSystemTrayIcon.isSystemTrayAvailable():
@@ -1381,15 +1433,6 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     # 窗口 ----------------------------------------------------------------
-    @staticmethod
-    def _apply_dark_titlebar(widget):
-        try:
-            hwnd = int(widget.winId())
-            value = ctypes.c_int(1)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), 4)
-        except (AttributeError, OSError):
-            pass
-
     def closeEvent(self, event):
         self.stop_event.set()
         if self.tray is not None:
@@ -1403,7 +1446,8 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
-    app.setStyleSheet(STYLE)
+    config = settings.load()
+    theme.apply(app, theme.palette(config["theme_mode"], config["accent"]))
     app.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
     app._cursor_theme = cursor_theme.CursorTheme(app)
     try:
@@ -1412,7 +1456,7 @@ def main():
         pass
     window = MainWindow()
     window.show()
-    window._apply_dark_titlebar(window)
+    theme.apply_titlebar(window, window.p)
     sys.exit(app.exec())
 
 
