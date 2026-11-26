@@ -13,7 +13,7 @@ from PIL import Image, ImageGrab
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence,
-    QShortcut,
+    QPainter, QPen, QPixmap, QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
@@ -133,6 +133,84 @@ class _TitleBar(QWidget):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
+
+
+class _WindowButton(QPushButton):
+    """自绘的最小化 / 最大化 / 还原 / 关闭按钮，线条比字符图标更整齐。"""
+
+    def __init__(self, glyph, tip, callback, pal, kind="win"):
+        super().__init__("")
+        self.glyph = glyph
+        self.pal = pal
+        self.hovered = False
+        self.setProperty("kind", kind)
+        self.setFixedSize(34, 26)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(cursor_theme.hand())
+        self.setToolTip(tip)
+        self.clicked.connect(callback)
+
+    def set_glyph(self, glyph, tip):
+        self.glyph = glyph
+        self.setToolTip(tip)
+        self.update()
+
+    def set_palette(self, pal):
+        self.pal = pal
+        self.update()
+
+    def enterEvent(self, event):
+        self.hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def _color(self):
+        if self.hovered and self.property("kind") == "winClose":
+            return QColor("#FFFFFF")
+        return QColor(self.pal["title"] if self.hovered else self.pal["text_dim"])
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(self._color())
+        pen.setWidthF(1.2)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx, cy = self.width() / 2, self.height() / 2
+        if self.glyph == "min":
+            painter.drawLine(int(cx - 5), int(cy + 0.5), int(cx + 5), int(cy + 0.5))
+        elif self.glyph == "max":
+            painter.drawRect(int(cx - 4.5), int(cy - 4.5), 9, 9)
+        elif self.glyph == "restore":
+            # 后窗只画右上两条边，前窗画完整方框，和 Windows 的还原图标一致
+            painter.drawLine(int(cx - 2.5), int(cy - 4.5), int(cx + 4.5), int(cy - 4.5))
+            painter.drawLine(int(cx + 4.5), int(cy - 4.5), int(cx + 4.5), int(cy + 2.5))
+            painter.drawRect(int(cx - 4.5), int(cy - 2.5), 7, 7)
+        else:  # close
+            painter.drawLine(int(cx - 4.5), int(cy - 4.5), int(cx + 4.5), int(cy + 4.5))
+            painter.drawLine(int(cx + 4.5), int(cy - 4.5), int(cx - 4.5), int(cy + 4.5))
+        painter.end()
+
+
+class _Table(QTableWidget):
+    """按住 Shift 滚轮时左右滚动，方便在窗口化时看右侧的列。"""
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            bar = self.horizontalScrollBar()
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            if not delta:
+                delta = int(event.pixelDelta().y() or event.pixelDelta().x())
+            bar.setValue(bar.value() - delta)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
 
 class _RootWidget(QWidget):
@@ -298,13 +376,8 @@ class MainWindow(QMainWindow):
         button.setCursor(cursor_theme.hand())
         return button
 
-    def _window_button(self, text, tip, callback, kind="win"):
-        button = self._button(text, kind)
-        button.setFixedSize(32, 26)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.setToolTip(tip)
-        button.clicked.connect(callback)
-        return button
+    def _window_button(self, glyph, tip, callback, kind="win"):
+        return _WindowButton(glyph, tip, callback, self.p, kind)
 
     def _build(self):
         root = _RootWidget(self)
@@ -359,10 +432,10 @@ class MainWindow(QMainWindow):
         header.addWidget(self.start_btn)
         header.addSpacing(6)
         header.addWidget(self.theme_switch)
-        self.min_btn = self._window_button("−", "最小化", self.showMinimized)
-        self.max_btn = self._window_button("□", "最大化", self._toggle_maximize)
+        self.min_btn = self._window_button("min", "最小化", self.showMinimized)
+        self.max_btn = self._window_button("max", "最大化", self._toggle_maximize)
         self.close_btn = self._window_button(
-            "✕", "关闭", self.close, kind="winClose")
+            "close", "关闭", self.close, kind="winClose")
         header.addSpacing(4)
         header.addWidget(self.min_btn)
         header.addWidget(self.max_btn)
@@ -457,7 +530,7 @@ class MainWindow(QMainWindow):
         head.addWidget(hint)
         layout.addLayout(head)
 
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = _Table(0, len(COLUMNS))
         self.table.setHorizontalHeader(_HeaderView(self.table))
         self.table.setHorizontalHeaderLabels([column[0] for column in COLUMNS])
         self.table.setShowGrid(False)
@@ -466,6 +539,7 @@ class MainWindow(QMainWindow):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setCornerButtonEnabled(False)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(32)
@@ -493,6 +567,8 @@ class MainWindow(QMainWindow):
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.verticalScrollBar().valueChanged.connect(self._position_active)
         self.table.horizontalScrollBar().valueChanged.connect(self._position_active)
+        self._windowed_widths = None
+        self._fit_pending = False
         layout.addWidget(self.table, 1)
 
         self.add_btn = QPushButton("＋  添加一行")
@@ -599,8 +675,43 @@ class MainWindow(QMainWindow):
     def _update_max_button(self):
         if hasattr(self, "max_btn"):
             maximized = self.isMaximized()
-            self.max_btn.setText("❐" if maximized else "□")
-            self.max_btn.setToolTip("还原" if maximized else "最大化")
+            self.max_btn.set_glyph("restore" if maximized else "max",
+                                   "还原" if maximized else "最大化")
+        self._schedule_column_fit()
+
+    def _schedule_column_fit(self):
+        if not getattr(self, "_fit_pending", True):
+            self._fit_pending = True
+            QTimer.singleShot(0, self._fit_columns)
+
+    def _fit_columns(self):
+        """最大化时把各列按原比例铺满表格宽度，还原时恢复原来的列宽。"""
+        self._fit_pending = False
+        if not hasattr(self, "table") or self.table.columnCount() == 0:
+            return
+        header = self.table.horizontalHeader()
+        if self.isMaximized() or self.isFullScreen():
+            if self._windowed_widths is None:
+                self._windowed_widths = [
+                    self.table.columnWidth(col) for col in range(self.table.columnCount())]
+            widths = self._windowed_widths
+            total = sum(widths)
+            viewport = self.table.viewport().width()
+            if total <= 0 or viewport <= total:
+                return
+            extra = viewport - total
+            scaled = [width + int(extra * width / total) for width in widths]
+            scaled[-1] += viewport - sum(scaled)
+            for col, width in enumerate(scaled):
+                header.resizeSection(col, width)
+        elif self._windowed_widths is not None:
+            for col, width in enumerate(self._windowed_widths):
+                header.resizeSection(col, width)
+            self._windowed_widths = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._schedule_column_fit()
 
     # 状态 ----------------------------------------------------------------
     def _set_status(self, text, error=False):
@@ -1740,6 +1851,10 @@ class MainWindow(QMainWindow):
                 theme.tinted_icon(resource_path("github.png"), self.p["text_dim"]))
             self.dakanu_btn.setIcon(
                 theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
+        for button in (getattr(self, "min_btn", None), getattr(self, "max_btn", None),
+                       getattr(self, "close_btn", None)):
+            if button is not None:
+                button.set_palette(self.p)
         self._refresh_theme_rows()
         if hasattr(self, "status_label"):
             self._set_status(self.status_label.text())
@@ -1775,6 +1890,8 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         theme.apply_titlebar(self, self.p)
+        self._apply_corners()
+        self._schedule_column_fit()
 
     # 设置与托盘 ----------------------------------------------------------
     def _open_settings(self):
@@ -1852,7 +1969,11 @@ class MainWindow(QMainWindow):
     def changeEvent(self, event):
         if event.type() == QEvent.Type.WindowStateChange:
             self._update_max_button()
+            self._apply_corners()
         super().changeEvent(event)
+
+    def _apply_corners(self):
+        theme.apply_window_corners(self, rounded=not self.isMaximized() and not self.isFullScreen())
 
     # 窗口 ----------------------------------------------------------------
     def closeEvent(self, event):

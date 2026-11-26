@@ -339,6 +339,17 @@ def _colorref(hex_color):
     return (color.blue() << 16) | (color.green() << 8) | color.red()
 
 
+def apply_window_corners(widget, rounded=True):
+    """窗口化时使用 Windows 11 的圆角，最大化时保持直角。"""
+    try:
+        hwnd = int(widget.winId())
+        value = ctypes.c_int(2 if rounded else 1)  # DWMWCP_ROUND / DWMWCP_DONOTROUND
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 33, ctypes.byref(value), ctypes.sizeof(value))
+    except (AttributeError, OSError):
+        pass
+
+
 def apply_titlebar(widget, pal):
     """让原生标题栏和窗口内容同色（Windows 11），旧系统静默跳过。"""
     try:
