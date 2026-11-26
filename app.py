@@ -1,4 +1,4 @@
-"""对战截图 → 玩家 dakanu 战绩查询工具（PySide6 界面）。"""
+"""KLBQ赛前分析：对战截图 → 玩家 dakanu 战绩查询（PySide6 界面）。"""
 import colorsys
 import ctypes
 import math
@@ -10,8 +10,10 @@ from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageGrab
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
@@ -26,8 +28,11 @@ import llm_ocr
 import query_cache
 import recognizer
 import settings
+import storage
 from settings_dialog import SettingsDialog
 
+APP_NAME = "KLBQ赛前分析"
+VERSION = "v1.01"
 TEXT = "#FFFFFF"
 MUTED = "#8E8E8E"
 ACCENT = "#4CC2FF"
@@ -161,7 +166,7 @@ class Bridge(QObject):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("dakanu 战绩查询")
+        self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
         self.busy = False
         self.recognizing = False
@@ -236,7 +241,7 @@ class MainWindow(QMainWindow):
                                          Qt.TransformationMode.SmoothTransformation))
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        title = QLabel("对战数据查询")
+        title = QLabel(APP_NAME)
         title.setObjectName("title")
         desc = QLabel("识别《卡拉彼丘》对战截图，查询 dakanu 玩家数据")
         desc.setObjectName("desc")
@@ -281,12 +286,17 @@ class MainWindow(QMainWindow):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         actions.addStretch(1)
+        self.requery_btn = self._button("重查选中")
+        self.requery_btn.setToolTip("重新查询选中的一行，并请求服务器刷新最新数据")
         self.retry_btn = self._button("重试失败项")
         self.stop_btn = self._button("停止", "danger")
+        self.requery_btn.clicked.connect(self._requery_selected)
         self.retry_btn.clicked.connect(self._retry_failed)
         self.stop_btn.clicked.connect(self._stop_query)
+        actions.addWidget(self.requery_btn)
         actions.addWidget(self.retry_btn)
         actions.addWidget(self.stop_btn)
+        self.table.itemSelectionChanged.connect(self._update_buttons)
         main.addLayout(actions)
         main.addWidget(self._preview_card())
         body.addLayout(main, 1)
@@ -306,6 +316,8 @@ class MainWindow(QMainWindow):
         self.new_btn.clicked.connect(self._new_query)
         self.history_list = QListWidget()
         self.history_list.currentRowChanged.connect(self._on_history_select)
+        self.open_dir_btn = self._button("打开存储目录", "ghost")
+        self.open_dir_btn.clicked.connect(self._open_data_folder)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.delete_history_btn = self._button("删除所选", "danger")
@@ -317,6 +329,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         layout.addWidget(self.new_btn)
         layout.addWidget(self.history_list, 1)
+        layout.addWidget(self.open_dir_btn)
         layout.addLayout(buttons)
         return card
 
@@ -414,7 +427,7 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("准备就绪：导入截图，或直接填写游戏名 / UID")
         self.status_label.setObjectName("footerStatus")
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        version = QLabel("v2.2")
+        version = QLabel(VERSION)
         version.setObjectName("version")
         layout.addWidget(self.dot)
         layout.addWidget(self.status_label, 1)
@@ -450,6 +463,7 @@ class MainWindow(QMainWindow):
         self.paste_btn.setEnabled(idle)
         self.text_btn.setEnabled(idle)
         self.start_btn.setEnabled(idle and bool(names))
+        self.requery_btn.setEnabled(idle and self._selected_index() is not None)
         self.retry_btn.setEnabled(idle and has_errors)
         self.stop_btn.setEnabled(self.busy)
         self.copy_btn.setEnabled(bool(self.rows))
@@ -461,15 +475,17 @@ class MainWindow(QMainWindow):
 
     def _notice_title(self):
         if self.busy:
-            self.setWindowTitle(f"dakanu 战绩查询 - 查询中 {self.done}/{self.total}")
+            self.setWindowTitle(f"{APP_NAME} - 查询中 {self.done}/{self.total}")
         else:
-            self.setWindowTitle("dakanu 战绩查询")
+            self.setWindowTitle(APP_NAME)
 
     # 表格内容 ------------------------------------------------------------
     def _row_values(self, index, row, status=None):
         if status is None:
             if row.get("error"):
                 status = "查询失败"
+            elif row.get("warning"):
+                status = "更新未完成"
             elif row.get("note"):
                 status = "近似匹配"
             else:
@@ -509,6 +525,8 @@ class MainWindow(QMainWindow):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 else:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col == STATUS_COL:
+                    item.setToolTip(row.get("warning") or "")
                 item.setForeground(QBrush(QColor(self._text_color(col, row, values[STATUS_COL]))))
         finally:
             self._updating = False
@@ -519,7 +537,7 @@ class MainWindow(QMainWindow):
     def _status_color(status):
         if status == "已完成":
             return SUCCESS
-        if status == "近似匹配":
+        if status in ("近似匹配", "更新未完成"):
             return WARN
         if status == "查询失败":
             return DANGER
@@ -591,6 +609,14 @@ class MainWindow(QMainWindow):
         for index, name in enumerate(names):
             self.versions[index] = 0
             self._set_row(index, {"name": name}, "待查询")
+
+    def _selected_index(self):
+        index = self.table.currentRow()
+        if index < 0:
+            return None
+        if not self._cell_text(index, NAME_COL) and not self._cell_text(index, UID_COL):
+            return None
+        return index
 
     def _names(self):
         names = []
@@ -968,7 +994,7 @@ class MainWindow(QMainWindow):
                          f"失败自动重试 {len(RETRY_WAITS)} 次")
         self._update_buttons()
 
-    def _enqueue(self, index, name, uid):
+    def _enqueue(self, index, name, uid, force=False):
         if not self.busy:
             self.run_id += 1
             self.stop_event = threading.Event()
@@ -979,7 +1005,7 @@ class MainWindow(QMainWindow):
         self.total += 1
         self.pending += 1
         self.query_queue.put((index, name, uid, self.versions.get(index, 0),
-                              self.run_id, self.stop_event))
+                              self.run_id, self.stop_event, force))
         self._notice_title()
         self._update_buttons()
 
@@ -1020,6 +1046,28 @@ class MainWindow(QMainWindow):
             self._set_status(f"{count} 个失败项已重新排队")
             self.saved_this_run = False
 
+    def _requery_selected(self):
+        if self.busy or self.recognizing:
+            return
+        index = self._selected_index()
+        if index is None:
+            return
+        name = self._cell_text(index, NAME_COL)
+        uid = self._cell_text(index, UID_COL)
+        if uid and not uid.isdigit():
+            self._set_status_cell(index, "UID 非法", error=True)
+            self._set_status("UID 需为数字", error=True)
+            return
+        self.versions[index] = self.versions.get(index, 0) + 1
+        self.rows.pop(index, None)
+        self.saved_this_run = False
+        if not self.run_time:
+            self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self._set_row(index, {"name": name, "uid": uid or None}, "排队中")
+        self._enqueue(index, name, uid or None, force=True)
+        self._refresh_preview()
+        self._set_status(f"「{name or uid}」正在请求服务器刷新最新数据")
+
     def _query_worker(self):
         client = dakanu_api.new_client()
         last_start = 0.0
@@ -1027,7 +1075,7 @@ class MainWindow(QMainWindow):
             item = self.query_queue.get()
             if item is None:
                 return
-            index, name, uid, version, run_id, stop_event = item
+            index, name, uid, version, run_id, stop_event, force = item
             if version != self.versions.get(index):
                 self.bridge.idle.emit(run_id)
                 continue
@@ -1044,7 +1092,7 @@ class MainWindow(QMainWindow):
             last_start = time.monotonic()
             self.bridge.active.emit(index, version)
             try:
-                row = self._query_one(client, index, name, uid, version, stop_event)
+                row = self._query_one(client, index, name, uid, version, stop_event, force)
             except Exception as error:  # 查询线程不能因单条异常退出
                 row = self._failed(name or uid, f"查询异常：{error}", uid)
             if not stop_event.is_set():
@@ -1052,7 +1100,7 @@ class MainWindow(QMainWindow):
             self.bridge.inactive.emit(index, version)
             self.bridge.idle.emit(run_id)
 
-    def _query_one(self, client, index, name, uid, version, stop_event=None):
+    def _query_one(self, client, index, name, uid, version, stop_event=None, force=False):
         stop_event = stop_event or self.stop_event
         attempt = 0
         nickname = name or uid
@@ -1065,9 +1113,10 @@ class MainWindow(QMainWindow):
                 data = dakanu_api.query_player(
                     client, resolved, nickname,
                     lambda text: self.bridge.progress.emit(index, text, version),
+                    force=force,
                 )
                 row = dakanu_api.to_row(name or nickname, data, note)
-                if name:
+                if name and not row.get("warning"):
                     query_cache.put(name, row)
                 return row
             except dakanu_api.QueryError as error:
@@ -1232,6 +1281,13 @@ class MainWindow(QMainWindow):
         self._set_status(f"已载入历史记录：{entry['time']}")
         self._update_buttons()
 
+    def _open_data_folder(self):
+        folder = storage.data_folder()
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self._set_status(f"无法打开存储目录：{folder}", error=True)
+            return
+        self._set_status("已打开存储目录")
+
     def _delete_history(self):
         if self.busy:
             return
@@ -1282,7 +1338,7 @@ class MainWindow(QMainWindow):
         if self.tray is not None:
             return
         self.tray = QSystemTrayIcon(QIcon(resource_path("DakanuQuery.ico")), self)
-        self.tray.setToolTip("dakanu 战绩查询")
+        self.tray.setToolTip(APP_NAME)
         menu = QMenu(self.tray)
         show_action = menu.addAction("显示主窗口")
         show_action.triggered.connect(self._restore_from_tray)
@@ -1314,7 +1370,7 @@ class MainWindow(QMainWindow):
         self.hide()
         if not self.tray_hint_shown:
             self.tray.showMessage(
-                "dakanu 战绩查询", "已最小化到托盘，双击图标恢复窗口",
+                APP_NAME, "已最小化到托盘，双击图标恢复窗口",
                 QSystemTrayIcon.MessageIcon.Information, 2500)
             self.tray_hint_shown = True
 
@@ -1351,7 +1407,7 @@ def main():
     app.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))
     app._cursor_theme = cursor_theme.CursorTheme(app)
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mingyu.DakanuQuery")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mingyu.KLBQPreMatch")
     except (AttributeError, OSError):
         pass
     window = MainWindow()

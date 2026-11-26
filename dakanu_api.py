@@ -209,9 +209,18 @@ def fetch_cache(client, uid):
     return data
 
 
-def query_player(client, uid, name, progress):
+def _with_warning(data, message):
+    data["_warning"] = message
+    return data
+
+
+def query_player(client, uid, name, progress, force=False):
+    """读取战绩；force=True 时跳过服务器缓存，主动请求刷新。
+
+    上游服务繁忙时刷新可能不成功，此时若手里有旧数据，就带着提示返回旧数据。
+    """
     data = fetch_cache(client, uid)
-    if data is not None:
+    if data is not None and not force:
         return data
 
     progress("服务器刷新中")
@@ -224,15 +233,27 @@ def query_player(client, uid, name, progress):
     deadline = started + POLL_TIMEOUT
     while True:
         time.sleep(POLL_INTERVAL)
-        data = fetch_cache(client, uid)
-        if data is not None:
-            return data
         status = client.get(f"/api/summoner/{uid}/refresh?nickname={quote(name)}")
+        if status.status_code not in (200, 202):
+            raise QueryError(_error_text(status),
+                             retryable=status.status_code in RETRYABLE_STATUS)
         job = status.json().get("job") or {}
-        if job.get("state") == "failed":
+        state = job.get("state")
+        if state == "failed":
             # 上游刷新失败通常要过一阵才能再查，交给“重试失败项”，不在这里空等
-            raise QueryError((job.get("error") or {}).get("message") or "刷新失败，请稍后重试")
+            message = (job.get("error") or {}).get("message") or "刷新失败，请稍后重试"
+            if data is not None:
+                return _with_warning(data, message)
+            raise QueryError(message)
+        if state == "completed":
+            fresh = fetch_cache(client, uid)
+            if fresh is None:
+                raise QueryError("刷新完成但没有取到战绩，请稍后重试")
+            warning = (job.get("warning") or {}).get("message")
+            return _with_warning(fresh, warning) if warning else fresh
         if time.monotonic() > deadline:
+            if data is not None:
+                return _with_warning(data, "服务器刷新超时，显示的仍是之前保存的数据")
             raise QueryError("服务器刷新超时，请稍后点“重试失败项”")
         progress(f"服务器刷新中 {int(time.monotonic() - started)}s")
 
@@ -277,11 +298,12 @@ def to_row(name, data, note=None):
         "season_best": tier_label(season),
         "note": note,
         "error": None,
+        "warning": data.get("_warning"),
     }
 
 
 def build_share_text(rows, time_text):
-    lines = [f"【对战数据 {time_text}】"]
+    lines = [f"【KLBQ赛前分析 {time_text}】"]
     for index, row in enumerate(rows, start=1):
         if row.get("error"):
             lines.append(f"{index}. {row['name']}｜查询失败：{row['error']}")

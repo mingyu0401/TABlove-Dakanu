@@ -81,7 +81,7 @@ class SettingsDialog(QDialog):
         form.setColumnStretch(1, 1)
 
         self.base_edit = self._field("http://127.0.0.1:3425/v1")
-        self.key_edit = self._field("可留空")
+        self.key_edit = self._field("本地接口可留空，云端服务填服务商 Key")
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.model_edit = self._field("例如 auto/glm-5.3-flash")
 
