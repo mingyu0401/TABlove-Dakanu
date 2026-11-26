@@ -26,6 +26,25 @@ def _clean_ocr_fixes(value):
     return fixes
 
 
+def _clean_layout(value):
+    """界面布局：窗口几何和两条分隔条的位置，只接受整数列表。"""
+    if not isinstance(value, dict):
+        return {}
+    layout = {}
+    geometry = value.get("window")
+    if isinstance(geometry, list) and len(geometry) == 4:
+        if all(isinstance(item, int) for item in geometry):
+            layout["window"] = geometry
+    if isinstance(value.get("maximized"), bool):
+        layout["maximized"] = value["maximized"]
+    for key in ("body", "main"):
+        sizes = value.get(key)
+        if isinstance(sizes, list) and len(sizes) == 2:
+            if all(isinstance(item, int) and item >= 0 for item in sizes):
+                layout[key] = sizes
+    return layout
+
+
 def defaults():
     return {
         "base_url": os.environ.get("DAKANU_LLM_BASE_URL", DEFAULT_BASE_URL),
@@ -36,6 +55,7 @@ def defaults():
         "theme_mode": DEFAULT_THEME_MODE,
         "accent": DEFAULT_ACCENT,
         "ocr_fixes": {},
+        "layout": {},
     }
 
 
@@ -60,10 +80,15 @@ def load():
     if isinstance(stored.get("accent"), str) and stored["accent"]:
         data["accent"] = stored["accent"]
     data["ocr_fixes"] = _clean_ocr_fixes(stored.get("ocr_fixes"))
+    data["layout"] = _clean_layout(stored.get("layout"))
     return data
 
 
 def save(config):
+    layout = config.get("layout")
+    if not isinstance(layout, dict):
+        # 设置页保存时不带 layout，保留上次退出时记下的界面布局
+        layout = load().get("layout") or {}
     data = {
         "base_url": str(config.get("base_url", "")).strip(),
         "api_key": str(config.get("api_key", "")).strip(),
@@ -73,6 +98,7 @@ def save(config):
         "theme_mode": str(config.get("theme_mode", DEFAULT_THEME_MODE)),
         "accent": str(config.get("accent", DEFAULT_ACCENT)),
         "ocr_fixes": _clean_ocr_fixes(config.get("ocr_fixes")),
+        "layout": _clean_layout(layout),
     }
     APP_DIR.mkdir(parents=True, exist_ok=True)
     PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

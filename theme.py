@@ -139,6 +139,10 @@ QLabel#credit { font-size: 12px; color: $text_dim; }
 QLabel#footerStatus { font-size: 12px; color: $status_text; }
 QLabel#version { font-size: 12px; color: $text_dim; }
 QFrame#card, QFrame#footer { background: $card; border: 1px solid $card_border; border-radius: 8px; }
+QSplitter::handle { background: $card_border; border-radius: 3px; }
+QSplitter::handle:hover { background: $accent; }
+QSplitter#bodySplit::handle:horizontal { margin: 40px 4px; }
+QSplitter#mainSplit::handle:vertical { margin: 4px 40px; }
 QPushButton { background: $button_bg; color: $text; border: 1px solid $button_border;
               border-radius: 5px; padding: 0 14px; min-height: 32px; font-size: 13px; }
 QPushButton:hover { background: $button_hover; }

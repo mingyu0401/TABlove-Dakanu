@@ -10,7 +10,9 @@ from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageGrab
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QByteArray, QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence,
     QPainter, QPen, QPixmap, QShortcut,
@@ -19,7 +21,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
     QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizeGrip, QSizePolicy,
-    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSplitter, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import cursor_theme
@@ -354,6 +356,7 @@ class MainWindow(QMainWindow):
         self._reload_history()
         self._update_buttons()
         self._fit_to_screen()
+        self._apply_saved_layout(config.get("layout") or {})
         self._setup_tray()
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
@@ -447,12 +450,31 @@ class MainWindow(QMainWindow):
         self.theme_switch.modeChanged.connect(self._on_theme_switch)
         outer.addWidget(self.header)
 
-        body = QHBoxLayout()
-        body.setSpacing(16)
-        body.addWidget(self._history_card())
-        main = QVBoxLayout()
-        main.setSpacing(10)
-        main.addWidget(self._table_card(), 1)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setObjectName("bodySplit")
+        body.setChildrenCollapsible(False)
+        body.setHandleWidth(10)
+        history_card = self._history_card()
+        body.addWidget(history_card)
+
+        main = QWidget()
+        main.setObjectName("mainPane")
+        main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+        self.main_split = QSplitter(Qt.Orientation.Vertical)
+        self.main_split.setObjectName("mainSplit")
+        self.main_split.setChildrenCollapsible(False)
+        self.main_split.setHandleWidth(10)
+        self.table_card = self._table_card()
+        self.main_split.addWidget(self.table_card)
+
+        lower = QWidget()
+        lower.setObjectName("lowerPane")
+        lower.setMinimumHeight(150)
+        lower_layout = QVBoxLayout(lower)
+        lower_layout.setContentsMargins(0, 8, 0, 0)
+        lower_layout.setSpacing(10)
         actions = QHBoxLayout()
         actions.setSpacing(8)
         failure_hint = QLabel("查询失败大概率是该账号在 dakanu 网站暂时查询失败，换个低峰期重试即可")
@@ -461,29 +483,45 @@ class MainWindow(QMainWindow):
         failure_hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         actions.addWidget(failure_hint)
         actions.addStretch(1)
-        self.requery_btn = self._button("重查选中")
+        self.requery_btn = self._button("申请刷新选中")
         self.requery_btn.setToolTip(
-            "重新查询选中的一行，并请求服务器刷新最新数据；查询中也可以继续选择其他行，"
+            "请求服务器刷新选中的行（可按住 Ctrl 多选）；查询中也可以继续选择其他行，"
             "最多同时查询 2 个")
+        self.query_btn = self._button("仅查询选中")
+        self.query_btn.setToolTip(
+            "只查询选中的行（可按住 Ctrl 多选），命中 12 小时缓存时直接用缓存")
         self.retry_btn = self._button("重试失败项")
         self.stop_btn = self._button("停止", "danger")
         self.requery_btn.clicked.connect(self._requery_selected)
+        self.query_btn.clicked.connect(self._query_selected)
         self.retry_btn.clicked.connect(self._retry_failed)
         self.stop_btn.clicked.connect(self._stop_query)
+        actions.addWidget(self.query_btn)
         actions.addWidget(self.requery_btn)
         actions.addWidget(self.retry_btn)
         actions.addWidget(self.stop_btn)
         self.table.itemSelectionChanged.connect(self._update_buttons)
-        main.addLayout(actions)
-        main.addWidget(self._preview_card())
-        body.addLayout(main, 1)
-        outer.addLayout(body, 1)
+        lower_layout.addLayout(actions)
+        self.preview_card = self._preview_card()
+        lower_layout.addWidget(self.preview_card, 1)
+        self.main_split.addWidget(lower)
+        self.main_split.setStretchFactor(0, 3)
+        self.main_split.setStretchFactor(1, 1)
+        main_layout.addWidget(self.main_split, 1)
+        body.addWidget(main)
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setSizes([252, 1000])
+        self.main_split.setSizes([520, 300])
+        self.body_split = body
+        outer.addWidget(body, 1)
         outer.addWidget(self._footer())
 
     def _history_card(self):
         card = QFrame()
         card.setObjectName("card")
-        card.setFixedWidth(252)
+        card.setMinimumWidth(180)
+        card.setMaximumWidth(460)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
@@ -517,13 +555,14 @@ class MainWindow(QMainWindow):
     def _table_card(self):
         card = QFrame()
         card.setObjectName("card")
+        card.setMinimumHeight(220)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
         head = QHBoxLayout()
         title = QLabel("对战名单")
         title.setObjectName("section")
-        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · 拖动列间分隔线调整列宽")
+        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · Ctrl 多选 · 拖动列间分隔线调整列宽")
         hint.setObjectName("hint")
         head.addWidget(title)
         head.addStretch(1)
@@ -536,7 +575,7 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -613,9 +652,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(symbols)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        self.preview.setFixedHeight(88)
+        self.preview.setMinimumHeight(64)
         self.preview.setPlaceholderText("查询完成后，这里会生成可以一键复制的战绩文案")
-        layout.addWidget(self.preview)
+        layout.addWidget(self.preview, 1)
         return card
 
     def _footer(self):
@@ -664,6 +703,48 @@ class MainWindow(QMainWindow):
         self.resize(width, height)
         self.move(screen.x() + (screen.width() - width) // 2,
                   screen.y() + (screen.height() - height) // 2)
+
+    def _apply_saved_layout(self, layout):
+        """恢复上次退出时的窗口大小、位置和两条分隔条。"""
+        geometry = layout.get("window")
+        if geometry:
+            x, y, width, height = geometry
+            screen = QApplication.primaryScreen().availableGeometry()
+            # 位置落在屏幕外（比如拔掉副屏）时只恢复大小
+            visible = any(screen_rect.intersects(QRect(x, y, width, height))
+                          for screen_rect in
+                          [s.availableGeometry() for s in QApplication.screens()])
+            if visible:
+                self.setGeometry(x, y, width, height)
+            else:
+                self.resize(width, height)
+        body = layout.get("body")
+        if body and hasattr(self, "body_split"):
+            self.body_split.setSizes(body)
+        main = layout.get("main")
+        if main and hasattr(self, "main_split"):
+            self.main_split.setSizes(main)
+        if layout.get("maximized"):
+            self.showMaximized()
+
+    def _current_layout(self):
+        layout = {"maximized": self.isMaximized()}
+        geometry = self.normalGeometry() if self.isMaximized() else self.geometry()
+        layout["window"] = [geometry.x(), geometry.y(),
+                            geometry.width(), geometry.height()]
+        if hasattr(self, "body_split"):
+            layout["body"] = self.body_split.sizes()
+        if hasattr(self, "main_split"):
+            layout["main"] = self.main_split.sizes()
+        return layout
+
+    def _save_layout(self):
+        config = settings.load()
+        config["layout"] = self._current_layout()
+        try:
+            settings.save(config)
+        except OSError:
+            pass
 
     def _toggle_maximize(self):
         if self.isMaximized():
@@ -733,7 +814,9 @@ class MainWindow(QMainWindow):
         self.text_btn.setEnabled(idle)
         self.start_btn.setEnabled(idle and bool(names))
         self.requery_btn.setEnabled(
-            not self.recognizing and self._selected_index() is not None)
+            not self.recognizing and bool(self._selected_indexes()))
+        self.query_btn.setEnabled(
+            not self.recognizing and bool(self._selected_indexes()))
         self.retry_btn.setEnabled(idle and has_errors)
         self.stop_btn.setEnabled(self.busy)
         self.copy_btn.setEnabled(bool(self.rows))
@@ -897,13 +980,19 @@ class MainWindow(QMainWindow):
             self.versions[index] = 0
             self._set_row(index, {"name": name}, "待查询")
 
-    def _selected_index(self):
-        index = self.table.currentRow()
-        if index < 0:
-            return None
-        if not self._cell_text(index, NAME_COL) and not self._cell_text(index, UID_COL):
-            return None
-        return index
+    def _selected_indexes(self):
+        """当前选中的行（Ctrl / Shift 可多选），只保留填了名字或 UID 的行。"""
+        indexes = []
+        for item in self.table.selectionModel().selectedRows():
+            index = item.row()
+            if self._cell_text(index, NAME_COL) or self._cell_text(index, UID_COL):
+                indexes.append(index)
+        if not indexes:
+            index = self.table.currentRow()
+            if index >= 0 and (self._cell_text(index, NAME_COL)
+                               or self._cell_text(index, UID_COL)):
+                indexes.append(index)
+        return sorted(indexes)
 
     def _names(self):
         names = []
@@ -1153,6 +1242,10 @@ class MainWindow(QMainWindow):
     def _on_cell_clicked(self, row, col):
         if self.recognizing or col not in (NAME_COL, UID_COL):
             return
+        # 按住 Ctrl / Shift 时用于多选，不进入编辑
+        if QApplication.keyboardModifiers() & (
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            return
         self.table.edit(self.table.model().index(row, col))
         QTimer.singleShot(0, self._select_editor_text)
 
@@ -1230,7 +1323,7 @@ class MainWindow(QMainWindow):
             self._set_status("已清空该行")
         else:
             self._set_row(row, {"name": name, "uid": uid or None}, "待查询")
-            self._set_status(f"已修改「{name or uid}」，可点“重查选中”查询该行，"
+            self._set_status(f"已修改「{name or uid}」，可点“仅查询选中”查询该行，"
                              f"或点“开始查询”")
         self._refresh_preview()
         self._update_buttons()
@@ -1514,26 +1607,45 @@ class MainWindow(QMainWindow):
             self.saved_this_run = False
 
     def _requery_selected(self):
+        self._run_selected(force=True)
+
+    def _query_selected(self):
+        self._run_selected(force=False)
+
+    def _run_selected(self, force):
+        """查询选中的行；force=True 时跳过缓存请求服务器刷新。"""
         if self.recognizing:
             return
-        index = self._selected_index()
-        if index is None:
+        indexes = self._selected_indexes()
+        if not indexes:
             return
-        name = self._cell_text(index, NAME_COL)
-        uid = self._cell_text(index, UID_COL)
-        if uid and not uid.isdigit():
-            self._set_status_cell(index, "UID 非法", error=True)
-            self._set_status("UID 需为数字", error=True)
+        valid = []
+        for index in indexes:
+            name = self._cell_text(index, NAME_COL)
+            uid = self._cell_text(index, UID_COL)
+            if uid and not uid.isdigit():
+                self._set_status_cell(index, "UID 非法", error=True)
+                self._set_status("UID 需为数字", error=True)
+                continue
+            valid.append((index, name, uid))
+        if not valid:
             return
-        self.versions[index] = self.versions.get(index, 0) + 1
-        self.rows.pop(index, None)
-        self.saved_this_run = False
         if not self.run_time:
             self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
-        self._set_row(index, {"name": name, "uid": uid or None}, "排队中")
-        self._enqueue(index, name, uid or None, force=True)
+        self.saved_this_run = False
+        for index, name, uid in valid:
+            self.versions[index] = self.versions.get(index, 0) + 1
+            self.rows.pop(index, None)
+            self._set_row(index, {"name": name, "uid": uid or None}, "排队中")
+            self._enqueue(index, name, uid or None, force=force)
         self._refresh_preview()
-        self._set_status(f"「{name or uid}」正在请求服务器刷新最新数据")
+        labels = "、".join(name or uid for _index, name, uid in valid)
+        if len(valid) == 1:
+            action = "正在请求服务器刷新最新数据" if force else "正在查询"
+            self._set_status(f"「{labels}」{action}")
+        else:
+            action = "申请刷新" if force else "查询"
+            self._set_status(f"已{action} {len(valid)} 行：{labels}")
 
     def _wait_turn(self, index, version, stop_event):
         """在 2 个查询线程之间分配开始时间，保证全局每 5 秒最多开始一个 ID。"""
@@ -1955,6 +2067,7 @@ class MainWindow(QMainWindow):
 
     def _quit_from_tray(self):
         self._quitting = True
+        self._save_layout()
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
@@ -1980,6 +2093,8 @@ class MainWindow(QMainWindow):
 
     # 窗口 ----------------------------------------------------------------
     def closeEvent(self, event):
+        # 收进托盘也算一次退出界面，先把排布存下来
+        self._save_layout()
         if self.minimize_to_tray and self.tray is not None and not self._quitting:
             event.ignore()
             self._hide_to_tray()

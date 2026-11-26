@@ -287,7 +287,25 @@ class SettingsTest(unittest.TestCase):
             "model": "m", "minimize_to_tray": True,
             "success_sound": "tada",
             "theme_mode": "light", "accent": "pink", "ocr_fixes": {},
+            "layout": {},
         })
+
+    def test_layout_round_trip_and_validation(self):
+        layout = {"window": [10, 20, 1200, 800], "maximized": True,
+                  "body": [260, 900], "main": [500, 300]}
+        settings.save({"layout": layout})
+        self.assertEqual(settings.load()["layout"], layout)
+        settings.save({"layout": {"window": [1, 2], "body": ["a", 1],
+                                  "main": [10, 20], "maximized": "yes"}})
+        self.assertEqual(settings.load()["layout"], {"main": [10, 20]})
+
+    def test_saving_other_settings_keeps_layout(self):
+        layout = {"window": [10, 20, 1200, 800], "body": [260, 900]}
+        settings.save({"layout": layout})
+        settings.save({"model": "m2", "theme_mode": "dark"})
+        loaded = settings.load()
+        self.assertEqual(loaded["layout"], layout)
+        self.assertEqual(loaded["model"], "m2")
 
     def test_ocr_fixes_round_trip_and_filtering(self):
         settings.save({"ocr_fixes": {"、": "丶", "ゝ": "X", "ab": "c", "": "x"}})
