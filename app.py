@@ -54,6 +54,10 @@ COLUMNS = [
 ]
 NAME_COL = 1
 UID_COL = 2
+LEVEL_COL = 3
+DAMAGE_COL = 7
+PRIVACY_COL = 8
+WINRATE_COL = 13
 STATUS_COL = 14
 RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
@@ -80,6 +84,31 @@ class Bridge(QObject):
     inactive = Signal(int, int)
     row_done = Signal(int, object, int)
     idle = Signal(int)
+
+
+class _HeaderView(QHeaderView):
+    """显示列宽拖动光标，提示表头分隔线可以拖动。"""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+
+    def mouseMoveEvent(self, event):
+        x = int(event.position().x())
+        near_edge = False
+        for col in range(self.count()):
+            boundary = self.sectionViewportPosition(col) + self.sectionSize(col)
+            if abs(x - boundary) <= 5:
+                near_edge = True
+                break
+        self.viewport().setCursor(
+            Qt.CursorShape.SplitHCursor if near_edge else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.viewport().unsetCursor()
+        super().leaveEvent(event)
 
 
 class _TitleBar(QWidget):
@@ -131,6 +160,8 @@ class MainWindow(QMainWindow):
         self.active_versions = {}
         self.active_frames = {}
         self.active_phase = 0
+        self.stat_frames = {}
+        self.stat_phase = 0
         self._updating = False
         self.ocr_token = 0
         config = settings.load()
@@ -152,6 +183,10 @@ class MainWindow(QMainWindow):
         self.bridge.inactive.connect(self._on_inactive)
         self.bridge.row_done.connect(self._on_row)
         self.bridge.idle.connect(self._on_idle)
+
+        self.stat_timer = QTimer(self)
+        self.stat_timer.setInterval(90)
+        self.stat_timer.timeout.connect(self._stat_tick)
 
         self._build()
         self.apply_theme()
@@ -265,6 +300,11 @@ class MainWindow(QMainWindow):
         main.addWidget(self._table_card(), 1)
         actions = QHBoxLayout()
         actions.setSpacing(8)
+        failure_hint = QLabel("查询失败大概率是该账号在 dakanu 网站暂时查询失败，换个低峰期重试即可")
+        failure_hint.setObjectName("hint")
+        failure_hint.setToolTip("查询失败大概率是该账号的网站查询失败，换低峰期查询即可")
+        failure_hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        actions.addWidget(failure_hint)
         actions.addStretch(1)
         self.requery_btn = self._button("重查选中")
         self.requery_btn.setToolTip(
@@ -328,7 +368,7 @@ class MainWindow(QMainWindow):
         head = QHBoxLayout()
         title = QLabel("对战名单")
         title.setObjectName("section")
-        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · 拖动表头调整列宽")
+        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · 拖动列间分隔线调整列宽")
         hint.setObjectName("hint")
         head.addWidget(title)
         head.addStretch(1)
@@ -336,6 +376,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(head)
 
         self.table = QTableWidget(0, len(COLUMNS))
+        self.table.setHorizontalHeader(_HeaderView(self.table))
         self.table.setHorizontalHeaderLabels([column[0] for column in COLUMNS])
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -348,7 +389,7 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setDefaultSectionSize(32)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(True)
+        header.setStretchLastSection(False)
         header.setMinimumSectionSize(40)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         header.setHighlightSections(False)
@@ -576,6 +617,8 @@ class MainWindow(QMainWindow):
             self._updating = False
         self.cell_cache[(index, NAME_COL)] = values[NAME_COL].strip()
         self.cell_cache[(index, UID_COL)] = values[UID_COL].strip()
+        if hasattr(self, "stat_timer"):
+            self._refresh_stat_highlights()
 
     def _status_color(self, status):
         if status == "已完成":
@@ -632,6 +675,7 @@ class MainWindow(QMainWindow):
         """准备好 count 行空位，名字和 UID 都能直接填。"""
         self._set_active(None)
         self.table.setRowCount(0)
+        self._clear_stat_highlights()
         self.rows = {}
         self.versions = {}
         self.cell_cache = {}
@@ -644,6 +688,7 @@ class MainWindow(QMainWindow):
     def _fill_table(self, names):
         self._set_active(None)
         self.table.setRowCount(0)
+        self._clear_stat_highlights()
         self.rows = {}
         self.versions = {}
         self.cell_cache = {}
@@ -796,6 +841,112 @@ class MainWindow(QMainWindow):
                 frame.hide()
                 continue
             frame.setGeometry(0, rect.top(), max(0, viewport.width() - 1), rect.height())
+            frame.show()
+            frame.raise_()
+
+    def _clear_stat_highlights(self):
+        for frame in self.stat_frames.values():
+            frame.hide()
+            frame.deleteLater()
+        self.stat_frames.clear()
+        self.stat_timer.stop()
+
+    def _refresh_stat_highlights(self):
+        self._clear_stat_highlights()
+        winners = {}
+
+        def add(index, col, tip):
+            key = (index, col)
+            if key in winners:
+                winners[key] += "；" + tip
+            else:
+                winners[key] = tip
+
+        for index in range(self.table.rowCount()):
+            for col in (LEVEL_COL, UID_COL, DAMAGE_COL, PRIVACY_COL, WINRATE_COL):
+                item = self.table.item(index, col)
+                if item is not None:
+                    item.setToolTip("")
+
+        uid_best = None
+        for index in range(self.table.rowCount()):
+            text = self._cell_text(index, UID_COL)
+            if text.isdigit():
+                value = int(text)
+                if uid_best is None or value > uid_best[0]:
+                    uid_best = (value, index)
+        if uid_best is not None:
+            add(uid_best[1], UID_COL, "UID 最大")
+
+        level_best = None
+        damage_best = None
+        winrate_best = None
+        for index, row in self.rows.items():
+            if not row or row.get("error") or index >= self.table.rowCount():
+                continue
+            level = row.get("level")
+            if isinstance(level, (int, float)) and (level_best is None or level < level_best[0]):
+                level_best = (level, index)
+            damage = row.get("round_damage")
+            if isinstance(damage, (int, float)) and (damage_best is None or damage > damage_best[0]):
+                damage_best = (damage, index)
+            win_rate = row.get("win_rate")
+            if isinstance(win_rate, (int, float)) and (
+                    winrate_best is None or win_rate > winrate_best[0]):
+                winrate_best = (win_rate, index)
+            if row.get("privacy") == "是":
+                add(index, PRIVACY_COL, "开启隐私保护")
+        if level_best is not None:
+            add(level_best[1], LEVEL_COL, "等级最低")
+        if damage_best is not None:
+            add(damage_best[1], DAMAGE_COL, "回合伤害最高")
+        if winrate_best is not None:
+            add(winrate_best[1], WINRATE_COL, "胜率最高")
+
+        for (index, col), tip in winners.items():
+            item = self.table.item(index, col)
+            if item is None:
+                continue
+            item.setToolTip(tip)
+            frame = QFrame(self.table.viewport())
+            frame.setObjectName("statCell")
+            frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.stat_frames[(index, col)] = frame
+        if self.stat_frames:
+            self.stat_timer.start()
+            self._stat_tick()
+        self._position_stat_highlights()
+
+    def _stat_tick(self):
+        if not self.stat_frames:
+            self.stat_timer.stop()
+            return
+        self.stat_phase = (self.stat_phase + 12) % 360
+        for (index, col), frame in list(self.stat_frames.items()):
+            hue = (self.stat_phase + col * 19) % 360
+            red, green, blue = colorsys.hsv_to_rgb(hue / 360.0, 0.8, 1.0)
+            color = f"#{int(red * 255):02x}{int(green * 255):02x}{int(blue * 255):02x}"
+            frame.setStyleSheet(
+                f"QFrame#statCell {{ border: 2px solid {color}; border-radius: 4px;"
+                f" background: transparent; }}")
+        self._position_stat_highlights()
+
+    def _position_stat_highlights(self, *_):
+        viewport = self.table.viewport()
+        for (index, col), frame in list(self.stat_frames.items()):
+            if index >= self.table.rowCount():
+                frame.hide()
+                continue
+            item = self.table.item(index, col)
+            if item is None:
+                frame.hide()
+                continue
+            rect = self.table.visualItemRect(item)
+            if (not rect.isValid() or rect.bottom() < 0 or rect.top() > viewport.height()
+                    or rect.right() < 0 or rect.left() > viewport.width()):
+                frame.hide()
+                continue
+            frame.setGeometry(rect.adjusted(1, 1, -1, -1))
             frame.show()
             frame.raise_()
 
@@ -1381,6 +1532,7 @@ class MainWindow(QMainWindow):
         self.saved_this_run = True
         self._set_active(None)
         self.table.setRowCount(0)
+        self._clear_stat_highlights()
         self.rows = {}
         self.versions = {}
         self.cell_cache = {}

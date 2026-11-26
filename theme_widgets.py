@@ -1,11 +1,12 @@
 """主题相关的选择控件：首页三态开关、设置页模式卡片与颜色圆点。"""
 import math
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt,
-    QVariantAnimation, Signal,
+    QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+    Signal,
 )
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -31,24 +32,24 @@ class ThemeSwitch(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(104, 32)
+        self.setFixedSize(112, 38)
         self._mode = "system"
         self._pal = theme.palette("system", theme.DEFAULT_ACCENT)
 
         self.frame = QFrame(self)
         self.frame.setObjectName("themeSwitchFrame")
-        self.frame.setGeometry(0, 0, 104, 32)
+        self.frame.setGeometry(0, 0, 112, 38)
         self.indicator = QFrame(self.frame)
         self.indicator.setObjectName("themeSwitchIndicator")
         self.indicator.lower()
 
         layout = QHBoxLayout(self.frame)
-        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setContentsMargins(5, 4, 5, 4)
         layout.setSpacing(0)
         self.buttons = []
         for mode, tip in (("light", "浅色"), ("system", "跟随系统"), ("dark", "深色")):
             button = QPushButton(self.frame)
-            button.setFixedSize(32, 26)
+            button.setFixedSize(34, 30)
             button.setFlat(True)
             button.setStyleSheet(
                 "QPushButton { background: transparent; border: 0; padding: 0;"
@@ -85,11 +86,11 @@ class ThemeSwitch(QWidget):
     def set_palette(self, pal):
         self._pal = pal
         self.frame.setStyleSheet(
-            "QFrame#themeSwitchFrame { background: %s; border: 1px solid %s;"
-            " border-radius: 9px; }" % (pal["segment_bg"], pal["card_border"]))
+            "QFrame#themeSwitchFrame { background: %s; border: 0;"
+            " border-radius: 19px; }" % pal["bg_bottom"])
         self.indicator.setStyleSheet(
             "QFrame#themeSwitchIndicator { background: %s; border: 0;"
-            " border-radius: 7px; }" % pal["segment_indicator"])
+            " border-radius: 14px; }" % pal["accent"])
         for button in self.buttons:
             active = button.property("mode") == self._mode
             button.setIcon(self._icon(button.property("mode"), active))
@@ -107,18 +108,33 @@ class ThemeSwitch(QWidget):
                 break
         if target is None:
             return
+        self.frame.layout().activate()
         geometry = target.geometry()
-        if animate:
+        side = 28
+        circle = geometry.adjusted(
+            (geometry.width() - side) // 2,
+            (geometry.height() - side) // 2,
+            -(geometry.width() - side) // 2,
+            -(geometry.height() - side) // 2)
+        if animate and self.isVisible():
             self._anim.stop()
             self._anim.setStartValue(self.indicator.geometry())
-            self._anim.setEndValue(geometry)
+            self._anim.setEndValue(circle)
             self._anim.start()
         else:
-            self.indicator.setGeometry(geometry)
+            self.indicator.setGeometry(circle)
 
     def _icon(self, mode, active):
-        color = self._pal["title"] if active else self._pal["text_dim"]
+        color = self._pal["accent_ink"] if active else self._pal["text_dim"]
         return theme.tinted_icon(_resource(MODE_ICONS.get(mode, "monitor.png")), color)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._move(animate=False)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._move(animate=False)
 
 
 class ThemeModeCards(QWidget):
@@ -311,13 +327,20 @@ def play_veil(parent, pixmap, center, to_dark, duration=480):
     veil.set_radius(start)
     veil.show()
     veil.raise_()
-    animation = QVariantAnimation(veil)
-    animation.setDuration(duration)
-    animation.setStartValue(start)
-    animation.setEndValue(end)
-    animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-    animation.valueChanged.connect(lambda value: veil.set_radius(value))
-    animation.finished.connect(veil.deleteLater)
-    veil._animation = animation
-    animation.start()
+    timer = QTimer(veil)
+    timer.setTimerType(Qt.TimerType.PreciseTimer)
+    timer.setInterval(16)
+    started = time.monotonic()
+
+    def tick():
+        progress = min(1.0, (time.monotonic() - started) / (duration / 1000.0))
+        eased = 1.0 - (1.0 - progress) ** 3
+        veil.set_radius(start + (end - start) * eased)
+        if progress >= 1.0:
+            timer.stop()
+            veil.deleteLater()
+
+    timer.timeout.connect(tick)
+    veil._timer = timer
+    timer.start()
     return veil
