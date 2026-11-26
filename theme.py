@@ -1,5 +1,7 @@
 """深浅色主题、强调色与 Windows 标题栏配色。"""
 import ctypes
+import sys
+from pathlib import Path
 from string import Template
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -245,14 +247,33 @@ QLineEdit#settingsField { background: $input_bg; border: 1px solid $input_border
                           border-radius: 5px; padding: 0 10px; min-height: 34px;
                           font-size: 13px; }
 QLineEdit#settingsField:focus { border-color: $accent; }
+QComboBox#settingsCombo { background: $input_bg; border: 1px solid $input_border;
+                          border-radius: 5px; padding: 0 10px; min-height: 34px;
+                          font-size: 13px; color: $text; }
+QComboBox#settingsCombo:focus { border-color: $accent; }
+QComboBox#settingsCombo::drop-down { background: transparent; border: 0; width: 26px; }
+QComboBox#settingsCombo::down-arrow { image: url("$chevron"); width: 10px; height: 6px; }
+QComboBox#settingsCombo QAbstractItemView { background: $input_bg; color: $text;
+                                            border: 1px solid $input_border;
+                                            selection-background-color: $selected;
+                                            selection-color: $selected_text;
+                                            outline: none; }
 QLabel#settingsStatus { font-size: 12px; color: $text_dim; }
 QFrame#settingsFooter { background: transparent; border: 0;
                         border-top: 1px solid $card_border; }
 """)
 
 
+def _resource(name):
+    base = getattr(sys, "_MEIPASS", None)
+    root = Path(base) if base else Path(__file__).resolve().parent
+    return str(root / name).replace("\\", "/")
+
+
 def build_qss(pal):
-    return QSS.substitute(pal)
+    values = dict(pal)
+    values["chevron"] = _resource("chevron.png")
+    return QSS.substitute(values)
 
 
 def qt_palette(pal):

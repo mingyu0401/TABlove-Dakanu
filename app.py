@@ -29,6 +29,7 @@ import llm_ocr
 import query_cache
 import recognizer
 import settings
+import sounds
 import storage
 import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, VERSION
@@ -134,6 +135,83 @@ class _TitleBar(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
+class _RootWidget(QWidget):
+    """负责无边框窗口的边缘缩放，以及标题栏上方空余区域的拖动。"""
+
+    RESIZE_MARGIN = 6
+    TOP_DRAG_HEIGHT = 16
+
+    def __init__(self, window):
+        super().__init__()
+        self._window = window
+        self.setObjectName("root")
+        self.setMouseTracking(True)
+
+    def _edges_at(self, pos):
+        if self._window.isMaximized():
+            return Qt.Edge(0)
+        edges = Qt.Edge(0)
+        if pos.x() <= self.RESIZE_MARGIN:
+            edges |= Qt.Edge.LeftEdge
+        elif pos.x() >= self.width() - self.RESIZE_MARGIN:
+            edges |= Qt.Edge.RightEdge
+        if pos.y() <= self.RESIZE_MARGIN:
+            edges |= Qt.Edge.TopEdge
+        elif pos.y() >= self.height() - self.RESIZE_MARGIN:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    @staticmethod
+    def _cursor_for(edges):
+        left = bool(edges & Qt.Edge.LeftEdge)
+        right = bool(edges & Qt.Edge.RightEdge)
+        top = bool(edges & Qt.Edge.TopEdge)
+        bottom = bool(edges & Qt.Edge.BottomEdge)
+        if (left and top) or (right and bottom):
+            return Qt.CursorShape.SizeFDiagCursor
+        if (right and top) or (left and bottom):
+            return Qt.CursorShape.SizeBDiagCursor
+        if left or right:
+            return Qt.CursorShape.SizeHorCursor
+        if top or bottom:
+            return Qt.CursorShape.SizeVerCursor
+        return None
+
+    def mouseMoveEvent(self, event):
+        cursor = self._cursor_for(self._edges_at(event.position().toPoint()))
+        if cursor is None:
+            self.unsetCursor()
+        else:
+            self.setCursor(cursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.unsetCursor()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            edges = self._edges_at(pos)
+            handle = self._window.windowHandle()
+            if edges and handle is not None and handle.startSystemResize(edges):
+                event.accept()
+                return
+            if pos.y() <= self.TOP_DRAG_HEIGHT and handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        pos = event.position().toPoint()
+        if (event.button() == Qt.MouseButton.LeftButton
+                and pos.y() <= self.TOP_DRAG_HEIGHT and not self._edges_at(pos)):
+            self._window._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -152,6 +230,8 @@ class MainWindow(QMainWindow):
         self.done = 0
         self.cache_hits = 0
         self.saved_this_run = False
+        self.draft_active = False
+        self.run_success = 0
         self.run_time = ""
         self.entries = []
         self.cell_cache = {}
@@ -167,9 +247,11 @@ class MainWindow(QMainWindow):
         config = settings.load()
         recognizer.set_custom_fixes(config.get("ocr_fixes"))
         self.minimize_to_tray = config["minimize_to_tray"]
+        self.success_sound = config["success_sound"]
         self.theme_mode = config["theme_mode"]
         self.accent = config["accent"]
         self.p = theme.palette(self.theme_mode, self.accent)
+        self._quitting = False
         self.tray = None
         self.tray_menu = None
         self.tray_hint_shown = False
@@ -225,8 +307,8 @@ class MainWindow(QMainWindow):
         return button
 
     def _build(self):
-        root = QWidget()
-        root.setObjectName("root")
+        root = _RootWidget(self)
+        self.root = root
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(24, 16, 24, 14)
@@ -1195,10 +1277,17 @@ class MainWindow(QMainWindow):
     def _new_query(self):
         if self.busy:
             return
-        self.run_time = ""
-        self.saved_this_run = False
+        self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.saved_this_run = True
+        self.draft_active = True
+        self.run_success = 0
         self._reset_slots(10)
         self.preview.clear()
+        history.start_run(self.run_time)
+        self._reload_history()
+        self.history_list.blockSignals(True)
+        self.history_list.setCurrentRow(0)
+        self.history_list.blockSignals(False)
         self._set_status("已新建一条空白查询，填写名字或 UID 后点“开始查询”")
         self._update_buttons()
 
@@ -1238,9 +1327,13 @@ class MainWindow(QMainWindow):
                 fresh.append((index, name, uid))
             else:
                 cached.append((index, row))
+        if self.draft_active:
+            self.saved_this_run = True
+        else:
+            self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self.saved_this_run = False
+        self.run_success = 0
         self.rows = {}
-        self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
-        self.saved_this_run = False
         self.done = 0
         self.total = 0
         self.cache_hits = 0
@@ -1257,6 +1350,7 @@ class MainWindow(QMainWindow):
             self._set_row(index, row, dakanu_api.cache_status_text(row.get("cache_at")))
             self._flash_row(index)
         self.cache_hits = len(cached)
+        self.run_success = len(cached)
         self._refresh_preview()
         if not fresh:
             self._finish_run(stopped=False)
@@ -1277,6 +1371,7 @@ class MainWindow(QMainWindow):
             self.done = 0
             self.total = 0
             self.cache_hits = 0
+            self.run_success = 0
             with self._start_lock:
                 self._next_start = 0.0
         self.total += 1
@@ -1470,6 +1565,8 @@ class MainWindow(QMainWindow):
         if version != self.versions.get(index):
             return
         self.rows[index] = row
+        if not row.get("error"):
+            self.run_success += 1
         self.done += 1
         self._set_row(index, row)
         self._flash_row(index)
@@ -1496,6 +1593,7 @@ class MainWindow(QMainWindow):
         if snapshot:
             history.save_run(snapshot, self.run_time, replace=self.saved_this_run)
             self.saved_this_run = True
+            self.draft_active = False
             self._reload_history()
         ok = sum(1 for row in self.rows.values() if not row.get("error"))
         failed = len(self.rows) - ok
@@ -1507,6 +1605,8 @@ class MainWindow(QMainWindow):
             hint = "，可点“重试失败项”" if failed else ""
             self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{cache_hint}{hint}；"
                              f"结果已保存到历史记录")
+        if not stopped and self.run_success:
+            sounds.play(self.success_sound)
         self._update_buttons()
 
     # 复制与历史 ----------------------------------------------------------
@@ -1523,6 +1623,9 @@ class MainWindow(QMainWindow):
         self.history_list.clear()
         for entry in self.entries:
             rows = entry["rows"]
+            if entry.get("draft"):
+                self.history_list.addItem(f"{entry['time']}   待查询")
+                continue
             ok = sum(1 for row in rows if not row.get("error"))
             self.history_list.addItem(f"{entry['time']}   {ok}/{len(rows)} 成功")
         self.history_list.blockSignals(False)
@@ -1534,6 +1637,7 @@ class MainWindow(QMainWindow):
         entry = self.entries[row]
         self.run_time = entry["time"]
         self.saved_this_run = True
+        self.draft_active = bool(entry.get("draft"))
         self._set_active(None)
         self.table.setRowCount(0)
         self._clear_stat_highlights()
@@ -1541,6 +1645,12 @@ class MainWindow(QMainWindow):
         self.versions = {}
         self.cell_cache = {}
         self.flash_tokens = {}
+        if self.draft_active:
+            self._reset_slots(10)
+            self.preview.clear()
+            self._set_status("空白查询，填写名字或 UID 后点“开始查询”")
+            self._update_buttons()
+            return
         self.table.setRowCount(len(entry["rows"]))
         for index, row_data in enumerate(entry["rows"]):
             self.rows[index] = row_data
@@ -1566,6 +1676,8 @@ class MainWindow(QMainWindow):
         entries = history.load()
         if row >= len(entries):
             return
+        if entries[row].get("draft"):
+            self.draft_active = False
         del entries[row]
         history.save(entries)
         self._reload_history()
@@ -1583,6 +1695,7 @@ class MainWindow(QMainWindow):
         box.exec()
         if box.clickedButton() is confirm:
             history.save([])
+            self.draft_active = False
             self._reload_history()
             self._set_status("查询历史已清空")
 
@@ -1671,6 +1784,7 @@ class MainWindow(QMainWindow):
             config = settings.load()
             recognizer.set_custom_fixes(config.get("ocr_fixes"))
             self.minimize_to_tray = config["minimize_to_tray"]
+            self.success_sound = config["success_sound"]
             self.apply_theme(config["theme_mode"], config["accent"])
             self._setup_tray()
             if not self.minimize_to_tray and not self.isVisible():
@@ -1720,6 +1834,7 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _quit_from_tray(self):
+        self._quitting = True
         if self.tray is not None:
             self.tray.hide()
         QApplication.quit()
@@ -1730,19 +1845,21 @@ class MainWindow(QMainWindow):
         self.hide()
         if not self.tray_hint_shown:
             self.tray.showMessage(
-                APP_NAME, "已最小化到托盘，双击图标恢复窗口",
+                APP_NAME, "已收进托盘，双击图标恢复窗口",
                 QSystemTrayIcon.MessageIcon.Information, 2500)
             self.tray_hint_shown = True
 
     def changeEvent(self, event):
         if event.type() == QEvent.Type.WindowStateChange:
             self._update_max_button()
-            if self.isMinimized() and self.minimize_to_tray:
-                QTimer.singleShot(0, self._hide_to_tray)
         super().changeEvent(event)
 
     # 窗口 ----------------------------------------------------------------
     def closeEvent(self, event):
+        if self.minimize_to_tray and self.tray is not None and not self._quitting:
+            event.ignore()
+            self._hide_to_tray()
+            return
         self.stop_event.set()
         if self.tray is not None:
             self.tray.hide()

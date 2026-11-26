@@ -16,6 +16,7 @@ import llm_ocr  # noqa: E402
 import query_cache  # noqa: E402
 import recognizer  # noqa: E402
 import settings  # noqa: E402
+import sounds  # noqa: E402
 import storage  # noqa: E402
 import theme  # noqa: E402
 
@@ -250,15 +251,18 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(loaded["base_url"], expected["base_url"])
         self.assertEqual(loaded["model"], expected["model"])
         self.assertFalse(loaded["minimize_to_tray"])
+        self.assertEqual(loaded["success_sound"], sounds.DEFAULT)
         self.assertEqual(loaded["ocr_fixes"], {})
 
     def test_round_trip(self):
         settings.save({"base_url": " http://127.0.0.1:1/v1 ", "api_key": " k ",
                        "model": " m ", "minimize_to_tray": True,
+                       "success_sound": "tada",
                        "theme_mode": "light", "accent": "pink"})
         self.assertEqual(settings.load(), {
             "base_url": "http://127.0.0.1:1/v1", "api_key": "k",
             "model": "m", "minimize_to_tray": True,
+            "success_sound": "tada",
             "theme_mode": "light", "accent": "pink", "ocr_fixes": {},
         })
 
@@ -279,6 +283,15 @@ class ThemeTest(unittest.TestCase):
 
     def test_unknown_accent_falls_back(self):
         self.assertEqual(theme.accent("missing")["key"], "cyan")
+
+
+class SoundsTest(unittest.TestCase):
+    def test_options_and_normalize(self):
+        keys = [key for key, _label in sounds.options()]
+        self.assertIn("notify", keys)
+        self.assertIn("off", keys)
+        self.assertEqual(sounds.normalize("missing"), sounds.DEFAULT)
+        self.assertFalse(sounds.play("off"))
 
 
 class LlmModelsTest(unittest.TestCase):
@@ -333,6 +346,18 @@ class HistoryStorageTest(unittest.TestCase):
         history.LEGACY.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(history.load(), entries)
         self.assertFalse(history.LEGACY.exists())
+
+    def test_draft_is_replaced_by_results(self):
+        history.start_run("2026-11-26 04:00")
+        entries = history.load()
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]["draft"])
+        self.assertEqual(entries[0]["rows"], [])
+        history.save_run([{"name": "甲"}], "2026-11-26 04:00", replace=True)
+        entries = history.load()
+        self.assertEqual(len(entries), 1)
+        self.assertNotIn("draft", entries[0])
+        self.assertEqual(entries[0]["rows"], [{"name": "甲"}])
         self.assertTrue((self._folder() / "history.json").exists())
 
 

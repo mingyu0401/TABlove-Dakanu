@@ -6,14 +6,15 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
+    QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
 import cursor_theme
 import llm_ocr
 import settings
+import sounds
 import storage
 import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, VERSION
@@ -182,17 +183,37 @@ class SettingsDialog(QDialog):
         page, layout = self._page("通用", "窗口行为、本地数据和 OCR 修正。")
         card, card_layout = self._card()
         card_layout.addWidget(self._section("窗口"))
-        self.tray_box = QCheckBox("最小化到托盘")
+        self.tray_box = QCheckBox("关闭时最小化到托盘")
         check_icon = _resource("check.png")
         if check_icon.exists():
             self.tray_box.setStyleSheet(
                 'QCheckBox::indicator:checked { image: url("%s"); }'
                 % str(check_icon).replace("\\", "/"))
-        hint = QLabel("勾选后最小化会收进系统托盘，双击托盘图标恢复；不勾选时正常最小化到任务栏。")
+        hint = QLabel("勾选后点右上角 ✕ 会收进系统托盘，点 − 仍然只最小化到任务栏；"
+                      "双击托盘图标恢复窗口。")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         card_layout.addWidget(self.tray_box)
         card_layout.addWidget(hint)
+        layout.addWidget(card)
+
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("提示音"))
+        sound_hint = QLabel("一次查询结束后播放，试听可以预览当前选择。")
+        sound_hint.setObjectName("hint")
+        sound_hint.setWordWrap(True)
+        self.sound_box = QComboBox()
+        self.sound_box.setObjectName("settingsCombo")
+        for key, label in sounds.options():
+            self.sound_box.addItem(label, key)
+        preview_btn = _button("试听", "ghost")
+        preview_btn.clicked.connect(self._preview_sound)
+        sound_row = QHBoxLayout()
+        sound_row.setSpacing(8)
+        sound_row.addWidget(self.sound_box, 1)
+        sound_row.addWidget(preview_btn)
+        card_layout.addLayout(sound_row)
+        card_layout.addWidget(sound_hint)
         layout.addWidget(card)
 
         card, card_layout = self._card()
@@ -427,6 +448,8 @@ class SettingsDialog(QDialog):
         self.key_edit.setText(config["api_key"])
         self.model_edit.setText(config["model"])
         self.tray_box.setChecked(config["minimize_to_tray"])
+        index = self.sound_box.findData(sounds.normalize(config["success_sound"]))
+        self.sound_box.setCurrentIndex(max(0, index))
         self._ocr_fixes = dict(config["ocr_fixes"])
         self._refresh_fix_list()
         self._mode = config["theme_mode"]
@@ -434,6 +457,9 @@ class SettingsDialog(QDialog):
         self.mode_cards.set_mode(self._mode)
         self.swatches.set_accent(self._accent)
         self._pal = theme.palette(self._mode, self._accent)
+
+    def _preview_sound(self):
+        sounds.play(self.sound_box.currentData())
 
     def _refresh_fix_list(self):
         self.fix_list.blockSignals(True)
@@ -485,6 +511,7 @@ class SettingsDialog(QDialog):
             "api_key": self.key_edit.text().strip(),
             "model": self.model_edit.text().strip(),
             "minimize_to_tray": self.tray_box.isChecked(),
+            "success_sound": self.sound_box.currentData() or sounds.DEFAULT,
             "theme_mode": self.mode_cards.mode(),
             "accent": self.swatches.accent(),
             "ocr_fixes": dict(self._ocr_fixes),
@@ -654,6 +681,8 @@ class SettingsDialog(QDialog):
         self.key_edit.setText("")
         self.model_edit.setText(config["model"])
         self.tray_box.setChecked(False)
+        self.sound_box.setCurrentIndex(
+            max(0, self.sound_box.findData(config["success_sound"])))
         self._ocr_fixes = dict(config["ocr_fixes"])
         self._refresh_fix_list()
         self.fix_hint.setText("内置：ゝ→丶，о→o")

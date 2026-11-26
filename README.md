@@ -4,20 +4,21 @@
 
 ## 使用
 
-1. 打开 `DakanuQuery.exe`，表格里已经准备好 10 行空位；也可以点“导入截图”或“粘贴截图”（Win+Shift+S 截图后直接点“粘贴截图”）。窗口顶部是单行标题栏，可拖动移动窗口，双击最大化/还原。
+1. 打开 `DakanuQuery.exe`，表格里已经准备好 10 行空位；也可以点“导入截图”或“粘贴截图”（Win+Shift+S 截图后直接点“粘贴截图”）。窗口顶部是单行标题栏，可拖动移动窗口，拖动边缘可调整大小，双击最大化/还原。
 2. 截图识别时玩家名会逐行出现；识别完成后不会自动查询，请先检查并修改识别错误的名称，再点“开始查询”。查询时每个 ID 间隔 5 秒，最多 2 个玩家同时查询。
 3. 单击任意一行的游戏名或 UID 就能修改；修改后不会自动查询，可选中该行点“重查选中”，或点“开始查询”查询全部。正在查询的行有炫彩描边，查询中也可以继续选中其他行重查，但最多同时查询 2 个。复制文案预览上方提供常用 ID 符号（丶、丨等），点击即可插入到正在编辑的游戏名。
-4. 表格最下面一行下方有“添加一行”；左侧“新开查询”会新建一条空白查询历史。
+4. 表格最下面一行下方有“添加一行”；左侧“新开查询”会立即在查询历史最上方新增一条“待查询”记录。
 5. 不想用截图时，点“粘贴名单”，每行一个游戏名或 UID，导入后同样先核对再点“开始查询”。
 6. 点“复制文案”把全部结果复制成一段文本；每次查询自动保存到左侧历史记录。
 7. 查询失败（站点超时）的行会标红，程序会先自动重试 1 次（间隔 1 秒）；仍失败时点“重试失败项”只重查这些行。选中任意一行点“重查选中”会跳过缓存，请求服务器刷新这一行的最新数据。
 8. 表格显示当前段位、最高段位、本赛季最高、最常用英雄（按场次）和爆头率；段位使用简称，超弦/奇点会显示分数和全服排名，例如“超弦 162分 top20”“奇点 230分 top23”。全场最高回合伤害、最大 UID、最低等级、最高胜率和开启隐私保护的单元格会加炫彩描边。
 9. 拖动表头列边界可以调整列宽。
 10. 勾选“LLM 识别”后改用 LLM 接口识别截图（默认关闭，仍使用内置 OCR）；点左下角“设置”可以修改接口地址、API 密钥和模型，并可测试连接、获取模型列表。
-11. 设置分“外观 / 通用 / LLM 识别 / 关于”四页；外观页可切换浅色、深色、跟随系统，以及 5 种主题色；“通用”页可设置最小化到托盘、打开存储目录，并自定义 OCR 近似字符修正。
-12. 首页右上角也有“浅色 / 跟随系统 / 深色”三态开关，切换时从开关处圆形扩散；默认跟随系统，切换后会自动保存。
-13. 左侧“打开存储目录”可以直接打开历史记录和缓存所在的文件夹。
-14. 页脚和设置“关于”页提供 GitHub 仓库与 dakanu.com 的快速入口，并注明数据来源致谢。
+11. 设置分“外观 / 通用 / LLM 识别 / 关于”四页；外观页可切换浅色、深色、跟随系统，以及 5 种主题色；“通用”页可设置关闭时最小化到托盘、查询完成提示音、打开存储目录，并自定义 OCR 近似字符修正。
+12. 查询结束后会播放提示音，可在“通用”页选择 Windows 常见的系统通知、提示、完成、欢快、消息等声音，也可以设为不播放或点“试听”预览。
+13. 首页右上角也有“浅色 / 跟随系统 / 深色”三态开关，切换时从开关处圆形扩散；默认跟随系统，切换后会自动保存。
+14. 左侧“打开存储目录”可以直接打开历史记录和缓存所在的文件夹。
+15. 页脚和设置“关于”页提供 GitHub 仓库与 dakanu.com 的快速入口，并注明数据来源致谢。
 
 ## 说明
 
@@ -33,11 +34,11 @@
 - LLM 识别默认调用 `http://127.0.0.1:3425/v1` 的 `auto/glm-5.3-flash`，可在“设置”中修改；环境变量 `DAKANU_LLM_BASE_URL` / `DAKANU_LLM_API_KEY` / `DAKANU_LLM_MODEL` 作为未保存设置时的默认值。
 - 界面使用随包分发的自定义鼠标指针（箭头、文本、手型）。
 - 历史记录和 12 小时缓存保存在程序目录的 `DakanuQuery_data` 文件夹（`history.json`、`cache.json`）；首次运行会把原来 `%APPDATA%\DakanuQuery\history.json` 的历史迁移过来。程序目录不可写时自动回退到 `%APPDATA%\DakanuQuery`。
-- 设置保存在 `%APPDATA%\DakanuQuery\settings.json`（包含主题模式和主题色）。
+- 设置保存在 `%APPDATA%\DakanuQuery\settings.json`（包含主题模式、主题色、提示音和托盘行为）。勾选“关闭时最小化到托盘”后，右上角 − 仍然只最小化到任务栏，✕ 才会收进托盘。
 
 ## 开源协议与致谢
 
-本项目使用 [GNU General Public License v3.0](LICENSE) 开源，源码地址：https://github.com/mingyu0401/dakanu-query 。
+本项目使用 [GNU General Public License v3.0](LICENSE) 开源，源码地址：https://github.com/mingyu0401/TABlove-Dakanu 。
 
 战绩数据来自 [dakanu.com](https://www.dakanu.com/) 的公开接口，感谢站方长期维护；本程序与 dakanu.com 无隶属关系。
 
@@ -46,5 +47,7 @@
 ```
 pip install -r requirements.txt
 python app.py
-pyinstaller --noconfirm --onefile --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "sun.png;." --add-data "monitor.png;." --add-data "moon.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
+pyinstaller --noconfirm --onedir --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "sun.png;." --add-data "monitor.png;." --add-data "moon.png;." --add-data "chevron.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
 ```
+
+目录版输出在 `dist/DakanuQuery`，整个文件夹可以移动到任意位置运行；历史记录和缓存在其中的 `DakanuQuery_data`。

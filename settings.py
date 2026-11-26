@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 
+import sounds
+
 APP_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "DakanuQuery"
 PATH = APP_DIR / "settings.json"
 
@@ -30,6 +32,7 @@ def defaults():
         "api_key": os.environ.get("DAKANU_LLM_API_KEY", ""),
         "model": os.environ.get("DAKANU_LLM_MODEL", DEFAULT_MODEL),
         "minimize_to_tray": False,
+        "success_sound": sounds.DEFAULT,
         "theme_mode": DEFAULT_THEME_MODE,
         "accent": DEFAULT_ACCENT,
         "ocr_fixes": {},
@@ -50,6 +53,8 @@ def load():
             data[key] = value.strip()
     if isinstance(stored.get("minimize_to_tray"), bool):
         data["minimize_to_tray"] = stored["minimize_to_tray"]
+    if isinstance(stored.get("success_sound"), str):
+        data["success_sound"] = sounds.normalize(stored["success_sound"])
     if stored.get("theme_mode") in ("system", "light", "dark"):
         data["theme_mode"] = stored["theme_mode"]
     if isinstance(stored.get("accent"), str) and stored["accent"]:
@@ -64,6 +69,7 @@ def save(config):
         "api_key": str(config.get("api_key", "")).strip(),
         "model": str(config.get("model", "")).strip(),
         "minimize_to_tray": bool(config.get("minimize_to_tray", False)),
+        "success_sound": sounds.normalize(str(config.get("success_sound", sounds.DEFAULT))),
         "theme_mode": str(config.get("theme_mode", DEFAULT_THEME_MODE)),
         "accent": str(config.get("accent", DEFAULT_ACCENT)),
         "ocr_fixes": _clean_ocr_fixes(config.get("ocr_fixes")),
