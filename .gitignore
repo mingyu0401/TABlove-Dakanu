@@ -6,3 +6,4 @@ dist/
 *.exe
 *.exe.old
 .venv/
+DakanuQuery_data/

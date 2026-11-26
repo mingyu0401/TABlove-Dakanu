@@ -1,16 +1,40 @@
-"""查询历史，保存在 %APPDATA%\\DakanuQuery\\history.json。"""
+"""查询历史，保存在程序目录的 DakanuQuery_data\\history.json。"""
 import json
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
+import storage
+
 MAX_ITEMS = 200
+LEGACY = Path(os.environ.get("APPDATA") or Path.home()) / "DakanuQuery" / "history.json"
 
 
 def _file():
-    folder = Path(os.environ.get("APPDATA", Path.home())) / "DakanuQuery"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / "history.json"
+    path = storage.data_folder() / "history.json"
+    if not path.exists():
+        _migrate_legacy(path)
+    return path
+
+
+def _migrate_legacy(target):
+    """首次使用新目录时，把原来 %APPDATA% 里的历史搬过来。"""
+    try:
+        if not LEGACY.exists() or LEGACY.resolve() == target.resolve():
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(LEGACY, target)
+    except OSError:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        return
+    try:
+        LEGACY.unlink()
+    except OSError:
+        pass
 
 
 def load():

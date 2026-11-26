@@ -1,16 +1,21 @@
+import json
 import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import dakanu_api  # noqa: E402
+import history  # noqa: E402
 import llm_ocr  # noqa: E402
+import query_cache  # noqa: E402
 import recognizer  # noqa: E402
 import settings  # noqa: E402
+import storage  # noqa: E402
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "sample_scoreboard_clean.webp")
 SAMPLE_SMALL = os.path.join(os.path.dirname(__file__), "sample_scoreboard_blue_top.webp")
@@ -157,6 +162,87 @@ class LlmModelsTest(unittest.TestCase):
             models = llm_ocr.list_models(
                 {"base_url": "http://x/v1", "api_key": "", "model": "m"})
         self.assertEqual(models, ["a", "b"])
+
+
+class StorageTest(unittest.TestCase):
+    def test_frozen_uses_exe_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_exe = Path(tmp) / "DakanuQuery.exe"
+            fake_exe.write_bytes(b"")
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                    mock.patch.object(sys, "executable", str(fake_exe)):
+                folder = storage.data_folder()
+            self.assertEqual(folder.resolve(), (Path(tmp) / storage.FOLDER_NAME).resolve())
+            self.assertTrue(folder.is_dir())
+
+
+class HistoryStorageTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.old_folder = storage.data_folder
+        self.old_legacy = history.LEGACY
+        storage.data_folder = self._folder
+        history.LEGACY = self.root / "legacy" / "history.json"
+
+    def tearDown(self):
+        storage.data_folder = self.old_folder
+        history.LEGACY = self.old_legacy
+        self.tmp.cleanup()
+
+    def _folder(self):
+        folder = self.root / storage.FOLDER_NAME
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def test_round_trip_in_program_folder(self):
+        entries = [{"time": "2026-11-26 03:00", "rows": [{"name": "甲"}]}]
+        history.save(entries)
+        self.assertEqual(history.load(), entries)
+        self.assertTrue((self._folder() / "history.json").exists())
+
+    def test_legacy_history_is_moved(self):
+        entries = [{"time": "2026-11-25 20:00", "rows": [{"name": "乙"}]}]
+        history.LEGACY.parent.mkdir(parents=True)
+        history.LEGACY.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(history.load(), entries)
+        self.assertFalse(history.LEGACY.exists())
+        self.assertTrue((self._folder() / "history.json").exists())
+
+
+class QueryCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.old_folder = storage.data_folder
+        storage.data_folder = self._folder
+
+    def tearDown(self):
+        storage.data_folder = self.old_folder
+        self.tmp.cleanup()
+
+    def _folder(self):
+        folder = self.root / storage.FOLDER_NAME
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def test_round_trip_and_uid(self):
+        row = {"name": "甲", "uid": "1"}
+        query_cache.put("甲", row)
+        self.assertEqual(query_cache.get("甲"), row)
+        self.assertEqual(query_cache.get("甲", "1"), row)
+        self.assertIsNone(query_cache.get("甲", "2"))
+
+    def test_expired_entry_ignored(self):
+        now = datetime(2026, 11, 26, 12, 0, 0)
+        with mock.patch.object(query_cache, "_now", return_value=now):
+            query_cache.put("甲", {"name": "甲", "uid": "1"})
+        with mock.patch.object(query_cache, "_now", return_value=now + timedelta(hours=13)):
+            self.assertIsNone(query_cache.get("甲"))
+
+    def test_failed_result_not_saved(self):
+        query_cache.put("甲", {"name": "甲", "error": "失败"})
+        self.assertIsNone(query_cache.get("甲"))
 
 
 class RecognizerTest(unittest.TestCase):

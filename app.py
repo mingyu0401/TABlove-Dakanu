@@ -23,6 +23,7 @@ import cursor_theme
 import dakanu_api
 import history
 import llm_ocr
+import query_cache
 import recognizer
 import settings
 from settings_dialog import SettingsDialog
@@ -172,6 +173,7 @@ class MainWindow(QMainWindow):
         self.query_queue = queue.Queue()
         self.total = 0
         self.done = 0
+        self.cache_hits = 0
         self.saved_this_run = False
         self.run_time = ""
         self.entries = []
@@ -412,7 +414,7 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("准备就绪：导入截图，或直接填写游戏名 / UID")
         self.status_label.setObjectName("footerStatus")
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        version = QLabel("v2.1")
+        version = QLabel("v2.2")
         version.setObjectName("version")
         layout.addWidget(self.dot)
         layout.addWidget(self.status_label, 1)
@@ -521,6 +523,8 @@ class MainWindow(QMainWindow):
             return WARN
         if status == "查询失败":
             return DANGER
+        if status == "缓存":
+            return ACCENT
         if status.startswith(("查询中", "等待", "排队中", "识别中")):
             return ACCENT
         return MUTED
@@ -925,17 +929,42 @@ class MainWindow(QMainWindow):
                 self._set_row(index, {"name": ""}, "空")
         if not items:
             return
+        cached = []
+        fresh = []
+        for index, name, uid in items:
+            row = query_cache.get(name, uid) if name else None
+            if row is None:
+                fresh.append((index, name, uid))
+            else:
+                cached.append((index, row))
         self.rows = {}
         self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
         self.saved_this_run = False
         self.done = 0
         self.total = 0
+        self.cache_hits = 0
         self.preview.clear()
-        for index, name, uid in items:
+        for index, name, uid in fresh:
             self.versions[index] = self.versions.get(index, 0) + 1
             self._set_row(index, {"name": name, "uid": uid}, "排队中")
             self._enqueue(index, name, uid)
-        self._set_status(f"开始查询 {self.total} 个玩家，每个 ID 间隔 {dakanu_api.ID_INTERVAL:.0f} 秒，"
+        for index, row in cached:
+            self.versions[index] = self.versions.get(index, 0) + 1
+            self.rows[index] = row
+            self.done += 1
+            self.total += 1
+            self._set_row(index, row, "缓存")
+            self._flash_row(index)
+        self.cache_hits = len(cached)
+        self._refresh_preview()
+        if not fresh:
+            self._finish_run(stopped=False)
+            self._set_status(f"{len(cached)} 个玩家全部命中 12 小时内缓存，已跳过查询；"
+                             f"结果已保存到历史记录")
+            return
+        cache_hint = f"，其中 {len(cached)} 个命中 12 小时内缓存、已跳过" if cached else ""
+        self._set_status(f"开始查询 {self.total} 个玩家{cache_hint}，"
+                         f"每个 ID 间隔 {dakanu_api.ID_INTERVAL:.0f} 秒，"
                          f"失败自动重试 {len(RETRY_WAITS)} 次")
         self._update_buttons()
 
@@ -946,6 +975,7 @@ class MainWindow(QMainWindow):
             self.busy = True
             self.done = 0
             self.total = 0
+            self.cache_hits = 0
         self.total += 1
         self.pending += 1
         self.query_queue.put((index, name, uid, self.versions.get(index, 0),
@@ -1036,7 +1066,10 @@ class MainWindow(QMainWindow):
                     client, resolved, nickname,
                     lambda text: self.bridge.progress.emit(index, text, version),
                 )
-                return dakanu_api.to_row(name or nickname, data, note)
+                row = dakanu_api.to_row(name or nickname, data, note)
+                if name:
+                    query_cache.put(name, row)
+                return row
             except dakanu_api.QueryError as error:
                 retryable, message = error.retryable, str(error)
             except dakanu_api.NetworkError as error:
@@ -1149,11 +1182,14 @@ class MainWindow(QMainWindow):
             self._reload_history()
         ok = sum(1 for row in self.rows.values() if not row.get("error"))
         failed = len(self.rows) - ok
+        cache_hint = f"，其中 {self.cache_hits} 条来自 12 小时缓存" if self.cache_hits else ""
         if stopped:
-            self._set_status(f"已停止：成功 {ok} 条，未完成的行已标记停止；结果已保存到历史记录")
+            self._set_status(f"已停止：成功 {ok} 条{cache_hint}，未完成的行已标记停止；"
+                             f"结果已保存到历史记录")
         else:
             hint = "，可点“重试失败项”" if failed else ""
-            self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{hint}；结果已保存到历史记录")
+            self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{cache_hint}{hint}；"
+                             f"结果已保存到历史记录")
         self._update_buttons()
 
     # 复制与历史 ----------------------------------------------------------
