@@ -24,12 +24,32 @@ NUMBER_PREFIX = re.compile(r"^\s*(?:\d{1,2}\s*[.、:：)）]|[-*•])\s*")
 
 
 def _config(config=None):
-    data = settings.defaults()
-    if isinstance(config, dict):
-        for key in ("base_url", "api_key", "model"):
+    data = settings.load() if config is None else None
+    if data is None:
+        data = settings.defaults()
+        for key in ("base_url", "api_key", "model", "reasoning"):
             if config.get(key) is not None:
                 data[key] = str(config[key]).strip()
     return data
+
+
+def _apply_reasoning(payload, cfg):
+    """按设置发送思考强度；“默认”时不带该字段，保持原有行为。"""
+    level = cfg.get("reasoning")
+    if level in ("low", "medium", "high"):
+        payload["reasoning_effort"] = level
+
+
+def _record_usage(body):
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        return
+    details = usage.get("completion_tokens_details")
+    thinking = 0
+    if isinstance(details, dict):
+        thinking = int(details.get("reasoning_tokens") or 0)
+    settings.record_usage(usage.get("prompt_tokens"),
+                          (usage.get("completion_tokens") or 0) + thinking)
 
 
 def _endpoint(base_url, path):
@@ -150,14 +170,39 @@ def test_connection(config=None):
             {"type": "image_url", "image_url": {"url": _test_image_data_url()}},
         ]}],
     }
+    _apply_reasoning(payload, cfg)
     start = time.monotonic()
     body = _request_json(
         _endpoint(cfg["base_url"], "/chat/completions"), cfg["api_key"],
         payload, timeout=TEST_TIMEOUT)
+    _record_usage(body)
     reply = _message_text(body).strip()
     if not reply:
         raise RuntimeError("模型没有返回内容")
     return {"elapsed": time.monotonic() - start, "reply": reply[:40]}
+
+
+def complete(prompt, config=None, timeout=TIMEOUT, max_tokens=800):
+    """纯文字提问，用于胜率分析；返回模型的回答文本。"""
+    cfg = _config(config)
+    payload = {
+        "model": cfg["model"],
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    _apply_reasoning(payload, cfg)
+    try:
+        body = _request_json(
+            _endpoint(cfg["base_url"], "/chat/completions"), cfg["api_key"],
+            payload, timeout=timeout)
+    except RuntimeError as error:
+        raise RuntimeError(f"LLM {error}") from error
+    _record_usage(body)
+    reply = _message_text(body).strip()
+    if not reply:
+        raise RuntimeError("模型没有返回内容")
+    return reply
 
 
 def recognize(source, config=None):
@@ -171,12 +216,14 @@ def recognize(source, config=None):
             {"type": "image_url", "image_url": {"url": _image_data_url(source)}},
         ]}],
     }
+    _apply_reasoning(payload, cfg)
     try:
         body = _request_json(
             _endpoint(cfg["base_url"], "/chat/completions"), cfg["api_key"],
             payload, timeout=TIMEOUT)
     except RuntimeError as error:
         raise RuntimeError(f"LLM {error}") from error
+    _record_usage(body)
     names = parse_names(_message_text(body))
     if not any(names):
         raise RuntimeError("LLM 没有从截图里读到玩家名")

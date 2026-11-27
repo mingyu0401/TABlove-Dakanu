@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 import cursor_theme
 import dakanu_api
 import history
+import llm_analysis
 import llm_ocr
 import query_cache
 import recognizer
@@ -87,6 +88,8 @@ class Bridge(QObject):
     inactive = Signal(int, int)
     row_done = Signal(int, object, int)
     idle = Signal(int)
+    analysis_done = Signal(str, int)
+    analysis_error = Signal(str, int)
 
 
 class _HeaderView(QHeaderView):
@@ -324,6 +327,9 @@ class MainWindow(QMainWindow):
         self.stat_phase = 0
         self._updating = False
         self.ocr_token = 0
+        self.analyzing = False
+        self.analysis_token = 0
+        self.analysis_summary = ""
         config = settings.load()
         recognizer.set_custom_fixes(config.get("ocr_fixes"))
         self.minimize_to_tray = config["minimize_to_tray"]
@@ -345,6 +351,8 @@ class MainWindow(QMainWindow):
         self.bridge.inactive.connect(self._on_inactive)
         self.bridge.row_done.connect(self._on_row)
         self.bridge.idle.connect(self._on_idle)
+        self.bridge.analysis_done.connect(self._on_analysis)
+        self.bridge.analysis_error.connect(self._on_analysis_error)
 
         self.stat_timer = QTimer(self)
         self.stat_timer.setInterval(90)
@@ -562,7 +570,7 @@ class MainWindow(QMainWindow):
         head = QHBoxLayout()
         title = QLabel("对战名单")
         title.setObjectName("section")
-        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · Ctrl 多选 · 拖动列间分隔线调整列宽")
+        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · Ctrl 多选 · 上下两队底色不同 · 拖动列分隔线调整列宽")
         hint.setObjectName("hint")
         head.addWidget(title)
         head.addStretch(1)
@@ -573,7 +581,7 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeader(_HeaderView(self.table))
         self.table.setHorizontalHeaderLabels([column[0] for column in COLUMNS])
         self.table.setShowGrid(False)
-        self.table.setAlternatingRowColors(True)
+        self.table.setAlternatingRowColors(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -624,6 +632,16 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(card)
         layout.setContentsMargins(14, 10, 14, 12)
         layout.setSpacing(6)
+
+        split = QSplitter(Qt.Orientation.Horizontal, card)
+        split.setObjectName("analysisSplit")
+        split.setHandleWidth(10)
+        split.setChildrenCollapsible(False)
+
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(6)
         head = QHBoxLayout()
         title = QLabel("复制文案预览")
         title.setObjectName("section")
@@ -632,7 +650,7 @@ class MainWindow(QMainWindow):
         head.addWidget(title)
         head.addStretch(1)
         head.addWidget(self.copy_btn)
-        layout.addLayout(head)
+        left_layout.addLayout(head)
         symbols = QHBoxLayout()
         symbols.setSpacing(4)
         symbol_hint = QLabel("常用 ID 符号（点击插入）")
@@ -649,12 +667,45 @@ class MainWindow(QMainWindow):
             symbols.addWidget(button)
             self.symbol_buttons.append(button)
         symbols.addStretch(1)
-        layout.addLayout(symbols)
+        left_layout.addLayout(symbols)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setMinimumHeight(64)
         self.preview.setPlaceholderText("查询完成后，这里会生成可以一键复制的战绩文案")
-        layout.addWidget(self.preview, 1)
+        left_layout.addWidget(self.preview, 1)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(6)
+        ahead = QHBoxLayout()
+        atitle = QLabel("LLM 胜率分析")
+        atitle.setObjectName("section")
+        self.analyze_btn = self._button("智能分析")
+        self.analyze_btn.setToolTip(
+            "把上下两队已查询到的数据交给 LLM，人数不对等时先去掉数据少的人再估算胜率")
+        self.analyze_btn.clicked.connect(self._start_analysis)
+        self.copy_analysis_btn = self._button("复制分析", "ghost")
+        self.copy_analysis_btn.clicked.connect(self._copy_analysis)
+        ahead.addWidget(atitle)
+        ahead.addStretch(1)
+        ahead.addWidget(self.copy_analysis_btn)
+        ahead.addWidget(self.analyze_btn)
+        right_layout.addLayout(ahead)
+        self.analysis = QPlainTextEdit()
+        self.analysis.setReadOnly(True)
+        self.analysis.setMinimumHeight(64)
+        self.analysis.setPlaceholderText(
+            "查询完成后点“智能分析”，这里会给出双方胜率和建议")
+        right_layout.addWidget(self.analysis, 1)
+
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([620, 380])
+        self.analysis_split = split
+        layout.addWidget(split, 1)
         return card
 
     def _footer(self):
@@ -724,6 +775,9 @@ class MainWindow(QMainWindow):
         main = layout.get("main")
         if main and hasattr(self, "main_split"):
             self.main_split.setSizes(main)
+        analysis = layout.get("analysis")
+        if analysis and hasattr(self, "analysis_split"):
+            self.analysis_split.setSizes(analysis)
         if layout.get("maximized"):
             self.showMaximized()
 
@@ -736,6 +790,8 @@ class MainWindow(QMainWindow):
             layout["body"] = self.body_split.sizes()
         if hasattr(self, "main_split"):
             layout["main"] = self.main_split.sizes()
+        if hasattr(self, "analysis_split"):
+            layout["analysis"] = self.analysis_split.sizes()
         return layout
 
     def _save_layout(self):
@@ -820,6 +876,9 @@ class MainWindow(QMainWindow):
         self.retry_btn.setEnabled(idle and has_errors)
         self.stop_btn.setEnabled(self.busy)
         self.copy_btn.setEnabled(bool(self.rows))
+        self.analyze_btn.setEnabled(
+            idle and not self.recognizing and not self.analyzing and self._analysis_ready())
+        self.copy_analysis_btn.setEnabled(bool(self.analysis.toPlainText().strip()))
         self.new_btn.setEnabled(idle)
         self.add_btn.setEnabled(idle)
         self.delete_history_btn.setEnabled(idle)
@@ -871,6 +930,7 @@ class MainWindow(QMainWindow):
 
     def _set_row(self, index, row, status=None):
         values = self._row_values(index, row, status)
+        team = QBrush(QColor(self._team_color(index)))
         self._updating = True
         try:
             for col, text in enumerate(values):
@@ -879,6 +939,7 @@ class MainWindow(QMainWindow):
                     item = QTableWidgetItem()
                     self.table.setItem(index, col, item)
                 item.setText(text)
+                item.setBackground(team)
                 if col in (NAME_COL, UID_COL):
                     item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
                                   | Qt.ItemFlag.ItemIsEditable)
@@ -958,6 +1019,7 @@ class MainWindow(QMainWindow):
         self._set_active(None)
         self.table.setRowCount(0)
         self._clear_stat_highlights()
+        self._clear_analysis()
         self.rows = {}
         self.versions = {}
         self.cell_cache = {}
@@ -971,6 +1033,7 @@ class MainWindow(QMainWindow):
         self._set_active(None)
         self.table.setRowCount(0)
         self._clear_stat_highlights()
+        self._clear_analysis()
         self.rows = {}
         self.versions = {}
         self.cell_cache = {}
@@ -1047,11 +1110,16 @@ class MainWindow(QMainWindow):
 
         step(0)
 
+    def _team_color(self, index):
+        """1-5 行是上方队伍，6-10 行是下方队伍，两队底色不同。"""
+        return self.p["team_top"] if index < 5 else self.p["team_bottom"]
+
     def _restore_row(self, index):
+        team = QBrush(QColor(self._team_color(index)))
         for col in range(len(COLUMNS)):
             item = self.table.item(index, col)
             if item is not None:
-                item.setData(Qt.ItemDataRole.BackgroundRole, None)
+                item.setBackground(team)
 
     def _clear_active(self):
         for frame in self.active_frames.values():
@@ -1544,6 +1612,7 @@ class MainWindow(QMainWindow):
         self.total = 0
         self.cache_hits = 0
         self.preview.clear()
+        self._clear_analysis()
         for index, name, uid in fresh:
             self.versions[index] = self.versions.get(index, 0) + 1
             self._set_row(index, {"name": name, "uid": uid}, "排队中")
@@ -1843,6 +1912,84 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(dakanu_api.build_share_text(rows, self.run_time))
         self._set_status("文案已复制到剪贴板")
 
+    # LLM 胜率分析 --------------------------------------------------------
+    def _clear_analysis(self):
+        if hasattr(self, "analysis"):
+            self.analysis.clear()
+
+    def _team_rows(self):
+        """按行号分成上下两队（1-5 行 / 6-10 行），没查到的行按“未查询”处理。"""
+        top, bottom = [], []
+        for index in range(self.table.rowCount()):
+            row = self.rows.get(index)
+            if row is None:
+                name = self._cell_text(index, NAME_COL) or self._cell_text(index, UID_COL)
+                if not name:
+                    continue
+                row = {"name": name, "error": "未查询"}
+            elif not row.get("name"):
+                row = dict(row, name=self._cell_text(index, NAME_COL))
+            (top if index < llm_analysis.TEAM_SIZE else bottom).append(row)
+        return top, bottom
+
+    def _analysis_ready(self):
+        """两队都有查询成功的人时才可以分析。"""
+        balanced_top, balanced_bottom, _ = llm_analysis.balance(*self._team_rows())
+        return bool(balanced_top and balanced_bottom)
+
+    def _start_analysis(self):
+        if self.analyzing or self.busy or self.recognizing:
+            return
+        config = settings.load()
+        if not config["base_url"].startswith(("http://", "https://")) or not config["model"]:
+            self._set_status("请先在设置“LLM 识别”页填好接口地址和模型", error=True)
+            return
+        try:
+            prompt, summary = llm_analysis.prepare(*self._team_rows())
+        except RuntimeError as error:
+            self._set_status(str(error), error=True)
+            return
+        self.analyzing = True
+        self.analysis_token += 1
+        self.analysis_summary = summary
+        self.analyze_btn.setText("分析中…")
+        self.analysis.setPlainText(f"正在分析：{summary} …")
+        self._set_status(f"正在请 LLM 分析胜率（{config['model']}）…")
+        self._update_buttons()
+        threading.Thread(
+            target=self._analysis_job, args=(prompt, self.analysis_token), daemon=True).start()
+
+    def _analysis_job(self, prompt, token):
+        try:
+            self.bridge.analysis_done.emit(llm_ocr.complete(prompt), token)
+        except Exception as error:
+            self.bridge.analysis_error.emit(str(error), token)
+
+    def _on_analysis(self, text, token):
+        if token != self.analysis_token:
+            return
+        self.analyzing = False
+        self.analyze_btn.setText("智能分析")
+        self.analysis.setPlainText(f"【{self.analysis_summary}】\n{text}")
+        self._set_status("胜率分析完成")
+        self._update_buttons()
+
+    def _on_analysis_error(self, message, token):
+        if token != self.analysis_token:
+            return
+        self.analyzing = False
+        self.analyze_btn.setText("智能分析")
+        self.analysis.clear()
+        self._set_status(f"分析失败：{message}", error=True)
+        self._update_buttons()
+
+    def _copy_analysis(self):
+        text = self.analysis.toPlainText().strip()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self._set_status("分析结果已复制到剪贴板")
+
     def _reload_history(self):
         self.entries = history.load()
         self.history_list.blockSignals(True)
@@ -1878,6 +2025,7 @@ class MainWindow(QMainWindow):
             self._update_buttons()
             return
         self.table.setRowCount(len(entry["rows"]))
+        self._clear_analysis()
         for index, row_data in enumerate(entry["rows"]):
             self.rows[index] = row_data
             self.versions[index] = 0

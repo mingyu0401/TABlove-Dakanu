@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import dakanu_api  # noqa: E402
 import history  # noqa: E402
+import llm_analysis  # noqa: E402
 import llm_ocr  # noqa: E402
 import query_cache  # noqa: E402
 import recognizer  # noqa: E402
@@ -143,7 +144,22 @@ class ToRowTest(unittest.TestCase):
                 ],
             }
         }
-        self.assertEqual(dakanu_api.to_row("甲", data)["hero"], "加拉蒂亚·利里 15场")
+        self.assertEqual(dakanu_api.to_row("甲", data)["hero"], "卡牌 15场")
+
+    def test_hero_nicknames(self):
+        self.assertEqual(dakanu_api.short_hero("加拉蒂亚·利里"), "卡牌")
+        self.assertEqual(dakanu_api.short_hero("芙拉薇娅"), "蝴蝶")
+        self.assertEqual(dakanu_api.short_hero("白墨"), "白墨")
+        self.assertIsNone(dakanu_api.short_hero(None))
+
+    def test_incomplete_profile_hero_from_matches_uses_nickname(self):
+        profile = {
+            "meta": {"warnings": ["上游资料暂时不完整"]},
+            "roles": [{"roleId": 205, "name": "加拉蒂亚·利里", "count": 3}],
+            "matches": [{"mode": dakanu_api.RANKED_MODE, "roleId": 205}
+                        for _ in range(15)],
+        }
+        self.assertEqual(dakanu_api._most_used_hero(profile), "卡牌 15场")
 
     def test_incomplete_profile_flag(self):
         base = {"player": {"id": "1", "nickname": "甲", "privacyStatus": "open"},
@@ -257,6 +273,99 @@ class LlmParseTest(unittest.TestCase):
         self.assertEqual(llm_ocr.parse_names("明雨MY\n\n\n"), ["明雨MY"])
 
 
+class LlmReasoningTest(unittest.TestCase):
+    def test_reasoning_effort_only_when_chosen(self):
+        payload = {}
+        llm_ocr._apply_reasoning(payload, {"reasoning": "medium"})
+        self.assertEqual(payload, {"reasoning_effort": "medium"})
+        for level in ("default", None, "ultra"):
+            payload = {}
+            llm_ocr._apply_reasoning(payload, {"reasoning": level})
+            self.assertEqual(payload, {})
+
+    def test_config_keeps_reasoning(self):
+        cfg = llm_ocr._config({"base_url": "http://x/v1", "model": "m", "reasoning": "low"})
+        self.assertEqual(cfg["reasoning"], "low")
+
+    def test_record_usage_counts_thinking_tokens(self):
+        body = {"usage": {"prompt_tokens": 120, "completion_tokens": 30,
+                          "completion_tokens_details": {"reasoning_tokens": 20}}}
+        with mock.patch.object(settings, "record_usage", return_value={}) as recorder:
+            llm_ocr._record_usage(body)
+        recorder.assert_called_once_with(120, 50)
+        for silent in ({}, {"usage": None}, {"usage": []}):
+            with mock.patch.object(settings, "record_usage") as recorder:
+                llm_ocr._record_usage(silent)
+            recorder.assert_not_called()
+
+
+class LlmAnalysisTest(unittest.TestCase):
+    def _row(self, name, **extra):
+        row = {"name": name, "uid": "10001", "level": 60, "current_rank": "夸克II",
+               "best": "超弦", "kd": 1.1, "round_damage": 300, "headshot": 20.0,
+               "rounds": 40, "win_rate": 55.0, "hero": "绯莎 20场", "privacy": ""}
+        row.update(extra)
+        return row
+
+    def test_balance_drops_shaky_players_first(self):
+        top = [self._row("甲"), self._row("乙", rounds=10),
+               self._row("丙", no_ranked=True), self._row("丁", error="超时")]
+        bottom = [self._row("戊"), self._row("己")]
+        balanced_top, balanced_bottom, dropped = llm_analysis.balance(top, bottom)
+        self.assertEqual([row["name"] for row in balanced_top], ["甲", "乙"])
+        self.assertEqual([row["name"] for row in balanced_bottom], ["戊", "己"])
+        self.assertEqual([row["name"] for row in dropped], ["丙"])
+
+    def test_balance_trims_more_than_one(self):
+        top = [self._row("甲"), self._row("乙", rounds=5)]
+        bottom = [self._row("丙")]
+        balanced_top, _, dropped = llm_analysis.balance(top, bottom)
+        self.assertEqual([row["name"] for row in balanced_top], ["甲"])
+        self.assertEqual([row["name"] for row in dropped], ["乙"])
+
+    def test_balance_stops_when_other_team_has_no_data(self):
+        balanced_top, balanced_bottom, dropped = llm_analysis.balance(
+            [self._row("甲"), self._row("乙")], [])
+        self.assertEqual(len(balanced_top), 2)
+        self.assertEqual(balanced_bottom, [])
+        self.assertEqual(dropped, [])
+
+    def test_prompt_has_rule_and_players(self):
+        prompt = llm_analysis.build_prompt([self._row("甲")], [self._row("乙")])
+        self.assertIn("人数不对等", prompt)
+        self.assertIn("使两队人数相等", prompt)
+        self.assertIn("上方队伍", prompt)
+        self.assertIn("下方队伍", prompt)
+        self.assertIn("甲", prompt)
+        self.assertIn("乙", prompt)
+        self.assertIn("胜率", prompt)
+
+    def test_prompt_mentions_dropped_players(self):
+        prompt = llm_analysis.build_prompt(
+            [self._row("甲")], [self._row("乙")], [self._row("丙", no_ranked=True)])
+        self.assertIn("已按规则去掉", prompt)
+        self.assertIn("丙", prompt)
+
+    def test_analyze_sends_balanced_prompt_and_summarises(self):
+        captured = {}
+
+        def fake_complete(prompt, *args, **kwargs):
+            captured["prompt"] = prompt
+            return "上方队伍胜率 62% / 下方队伍胜率 38%"
+
+        with mock.patch.object(llm_ocr, "complete", fake_complete):
+            text, summary = llm_analysis.analyze(
+                [self._row("甲"), self._row("乙", no_ranked=True)], [self._row("丙")])
+        self.assertIn("62%", text)
+        self.assertEqual(summary, "上方 1 人 · 下方 1 人（已去掉 乙）")
+        self.assertIn("人数不对等", captured["prompt"])
+        self.assertNotIn("乙｜", captured["prompt"])
+
+    def test_analyze_needs_players_on_both_sides(self):
+        with self.assertRaises(RuntimeError):
+            llm_analysis.analyze([self._row("甲")], [self._row("乙", error="超时")])
+
+
 class SettingsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -280,15 +389,24 @@ class SettingsTest(unittest.TestCase):
     def test_round_trip(self):
         settings.save({"base_url": " http://127.0.0.1:1/v1 ", "api_key": " k ",
                        "model": " m ", "minimize_to_tray": True,
+                       "reasoning": "medium",
                        "success_sound": "tada",
                        "theme_mode": "light", "accent": "pink"})
         self.assertEqual(settings.load(), {
             "base_url": "http://127.0.0.1:1/v1", "api_key": "k",
-            "model": "m", "minimize_to_tray": True,
+            "model": "m", "minimize_to_tray": True, "reasoning": "medium",
             "success_sound": "tada",
             "theme_mode": "light", "accent": "pink", "ocr_fixes": {},
-            "layout": {},
+            "layout": {}, "llm_usage": {},
         })
+
+    def test_reasoning_validated(self):
+        settings.save({"reasoning": "high"})
+        self.assertEqual(settings.load()["reasoning"], "high")
+        settings.save({"reasoning": "ultra"})
+        self.assertEqual(settings.load()["reasoning"], "high")
+        settings.save({"theme_mode": "dark"})
+        self.assertEqual(settings.load()["reasoning"], "high")
 
     def test_layout_round_trip_and_validation(self):
         layout = {"window": [10, 20, 1200, 800], "maximized": True,
@@ -306,6 +424,27 @@ class SettingsTest(unittest.TestCase):
         loaded = settings.load()
         self.assertEqual(loaded["layout"], layout)
         self.assertEqual(loaded["model"], "m2")
+
+    def test_usage_accumulates_and_resets_on_new_day(self):
+        with mock.patch.object(settings, "today", return_value="2026-11-27"):
+            settings.record_usage(1000, 200)
+            usage = settings.record_usage(500, 50)
+            self.assertEqual(usage, {"day": "2026-11-27", "calls": 2,
+                                     "prompt": 1500, "completion": 250})
+            self.assertEqual(settings.load()["llm_usage"], usage)
+            self.assertEqual(settings.usage_text(),
+                             "今天 2 次调用 · 输入 1.5k / 输出 250 tokens")
+        with mock.patch.object(settings, "today", return_value="2026-11-28"):
+            self.assertEqual(settings.usage_text(), "今天还没调用过 LLM 接口")
+            usage = settings.record_usage(None, None)
+            self.assertEqual(usage, {"day": "2026-11-28", "calls": 1,
+                                     "prompt": 0, "completion": 0})
+
+    def test_saving_other_settings_keeps_usage(self):
+        settings.record_usage(30, 7)
+        stored = settings.load()["llm_usage"]
+        settings.save({"model": "m3"})
+        self.assertEqual(settings.load()["llm_usage"], stored)
 
     def test_ocr_fixes_round_trip_and_filtering(self):
         settings.save({"ocr_fixes": {"、": "丶", "ゝ": "X", "ab": "c", "": "x"}})

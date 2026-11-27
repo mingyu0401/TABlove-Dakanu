@@ -283,6 +283,10 @@ class SettingsDialog(QDialog):
         self.key_edit = self._field("本地接口可留空，云端服务填服务商 Key")
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.model_edit = self._field("例如 auto/glm-5.3-flash")
+        self.reason_box = QComboBox()
+        self.reason_box.setObjectName("settingsCombo")
+        for level in settings.REASONING_LEVELS:
+            self.reason_box.addItem(settings.REASONING_LABELS[level], level)
 
         self.show_btn = _button("显示", "ghost")
         self.show_btn.setFixedWidth(52)
@@ -305,8 +309,14 @@ class SettingsDialog(QDialog):
         form.addWidget(self._label("模型"), 2, 0)
         form.addWidget(self.model_edit, 2, 1)
         form.addWidget(self.fetch_btn, 2, 2, Qt.AlignmentFlag.AlignLeft)
-        form.addWidget(self.model_list, 3, 1, 1, 2)
+        form.addWidget(self._label("思考强度"), 3, 0)
+        form.addWidget(self.reason_box, 3, 1, 1, 2)
+        form.addWidget(self.model_list, 4, 1, 1, 2)
         card_layout.addLayout(form)
+        reason_hint = QLabel("选择“低/中/高”后，请求里会带上 reasoning_effort；“默认”表示不额外设置。")
+        reason_hint.setObjectName("hint")
+        reason_hint.setWordWrap(True)
+        card_layout.addWidget(reason_hint)
         layout.addWidget(card)
 
         card, card_layout = self._card()
@@ -325,8 +335,30 @@ class SettingsDialog(QDialog):
         hint.setWordWrap(True)
         card_layout.addWidget(hint)
         layout.addWidget(card)
+
+        card, card_layout = self._card()
+        card_layout.addWidget(self._section("Token 用量"))
+        self.usage_label = QLabel()
+        self.usage_label.setObjectName("hint")
+        self.usage_label.setWordWrap(True)
+        refresh_btn = _button("刷新", "ghost")
+        refresh_btn.clicked.connect(self._refresh_usage)
+        reset_btn = _button("清零", "danger")
+        reset_btn.clicked.connect(self._reset_usage)
+        usage_row = QHBoxLayout()
+        usage_row.setSpacing(8)
+        usage_row.addWidget(self.usage_label, 1)
+        usage_row.addWidget(refresh_btn)
+        usage_row.addWidget(reset_btn)
+        card_layout.addLayout(usage_row)
+        usage_hint = QLabel("统计识别截图、测试连接和胜率分析的调用量，每天重新累计。")
+        usage_hint.setObjectName("hint")
+        usage_hint.setWordWrap(True)
+        card_layout.addWidget(usage_hint)
+        layout.addWidget(card)
         layout.addStretch(1)
         self._set_status("尚未测试连接")
+        self._refresh_usage()
         return page
 
     def _about_page(self):
@@ -447,6 +479,9 @@ class SettingsDialog(QDialog):
         self.base_edit.setText(config["base_url"])
         self.key_edit.setText(config["api_key"])
         self.model_edit.setText(config["model"])
+        index = self.reason_box.findData(config.get("reasoning", "default"))
+        self.reason_box.setCurrentIndex(max(0, index))
+        self._refresh_usage()
         self.tray_box.setChecked(config["minimize_to_tray"])
         index = self.sound_box.findData(sounds.normalize(config["success_sound"]))
         self.sound_box.setCurrentIndex(max(0, index))
@@ -460,6 +495,19 @@ class SettingsDialog(QDialog):
 
     def _preview_sound(self):
         sounds.play(self.sound_box.currentData())
+
+    def _refresh_usage(self):
+        self.usage_label.setText(settings.usage_text())
+
+    def _reset_usage(self):
+        config = settings.load()
+        config["llm_usage"] = {}
+        try:
+            settings.save(config)
+        except OSError:
+            self.usage_label.setText("无法写入设置文件，用量没有清零")
+            return
+        self._refresh_usage()
 
     def _refresh_fix_list(self):
         self.fix_list.blockSignals(True)
@@ -510,6 +558,7 @@ class SettingsDialog(QDialog):
             "base_url": self.base_edit.text().strip(),
             "api_key": self.key_edit.text().strip(),
             "model": self.model_edit.text().strip(),
+            "reasoning": self.reason_box.currentData() or "default",
             "minimize_to_tray": self.tray_box.isChecked(),
             "success_sound": self.sound_box.currentData() or sounds.DEFAULT,
             "theme_mode": self.mode_cards.mode(),
@@ -680,6 +729,7 @@ class SettingsDialog(QDialog):
         self.base_edit.setText(config["base_url"])
         self.key_edit.setText("")
         self.model_edit.setText(config["model"])
+        self.reason_box.setCurrentIndex(max(0, self.reason_box.findData(config["reasoning"])))
         self.tray_box.setChecked(False)
         self.sound_box.setCurrentIndex(
             max(0, self.sound_box.findData(config["success_sound"])))

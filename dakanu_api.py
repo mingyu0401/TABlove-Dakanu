@@ -188,6 +188,17 @@ def profile_incomplete(profile):
     return bool(meta.get("stale")) or bool(meta.get("warnings"))
 
 
+# 表格里英雄全名太长，显示成社区常用的简称（网站名字可能带“·外文名”后缀）
+HERO_NICKNAMES = {"加拉蒂亚": "卡牌", "芙拉薇娅": "蝴蝶"}
+
+
+def short_hero(name):
+    """有对应简称时换成简称，否则保持原名。"""
+    if not name:
+        return name
+    return HERO_NICKNAMES.get(name.split("·")[0].strip(), name)
+
+
 def _hero_from_matches(profile):
     """按排位爆破对局记录统计最常用英雄，名字从 roles 里取。"""
     names = {
@@ -205,7 +216,7 @@ def _hero_from_matches(profile):
     if not counts:
         return None
     role_id, count = max(counts.items(), key=lambda item: item[1])
-    return f"{names[role_id]} {count}场"
+    return f"{short_hero(names[role_id])} {count}场"
 
 
 def _most_used_hero(profile):
@@ -227,7 +238,7 @@ def _most_used_hero(profile):
     if not playable:
         return None
     role = max(playable, key=lambda item: item.get("count") or 0)
-    name = role.get("name")
+    name = short_hero(role.get("name"))
     return f"{name} {role['count']}场" if name else None
 
 

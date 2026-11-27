@@ -122,6 +122,9 @@ def palette(mode, accent_key):
         "titlebar_bg": values["bg_top"],
         "titlebar_text": values["title"],
         "titlebar_border": values["card_border"],
+        # 对战名单上下两队底色（1-5 行 / 6-10 行）
+        "team_top": _mix(values["table_bg"], "#4C8DFF", 0.16 if mode == "dark" else 0.10),
+        "team_bottom": _mix(values["table_bg"], "#FF6B57", 0.16 if mode == "dark" else 0.10),
     })
     return values
 
@@ -143,6 +146,7 @@ QSplitter::handle { background: $card_border; border-radius: 3px; }
 QSplitter::handle:hover { background: $accent; }
 QSplitter#bodySplit::handle:horizontal { margin: 40px 4px; }
 QSplitter#mainSplit::handle:vertical { margin: 4px 40px; }
+QSplitter#analysisSplit::handle:horizontal { margin: 34px 3px; }
 QPushButton { background: $button_bg; color: $text; border: 1px solid $button_border;
               border-radius: 5px; padding: 0 14px; min-height: 32px; font-size: 13px; }
 QPushButton:hover { background: $button_hover; }
@@ -197,7 +201,7 @@ QTableWidget { background: $table_bg; alternate-background-color: $table_alt; bo
                border-radius: 8px; gridline-color: transparent;
                selection-background-color: $selected; selection-color: $selected_text;
                font-size: 13px; }
-QTableWidget::item { padding: 0 6px; border: 0; }
+QTableWidget::item { padding: 0 6px; }
 QTableWidget::item:selected { background: $selected; color: $selected_text; }
 QHeaderView::section { background: $header_bg; color: $header_text; padding: 7px 6px;
                        border: 0; border-right: 1px solid $header_border;
