@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import sys
@@ -581,6 +582,114 @@ class QueryCacheTest(unittest.TestCase):
     def test_failed_result_not_saved(self):
         query_cache.put("甲", {"name": "甲", "error": "失败"})
         self.assertIsNone(query_cache.get("甲"))
+
+
+class _FakeResponse:
+    def __init__(self, status=200, body=b'{"ok": true}', will_close=False, encoding=None):
+        self.status = status
+        self.will_close = will_close
+        self.encoding = encoding
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def getheader(self, name, default=None):
+        if name.lower() == "content-encoding":
+            return self.encoding
+        return default
+
+
+class _FakeConnection:
+    """假连接：按 script 依次返回响应或抛异常，并统计建了几条。"""
+
+    created = 0
+    script = []
+
+    def __init__(self, host, port=443, timeout=None, context=None):
+        type(self).created += 1
+        self.host = host
+        self.closed = False
+
+    def request(self, method, path, headers=None):
+        self.last_request = (method, path)
+
+    def getresponse(self):
+        action = type(self).script.pop(0) if type(self).script else _FakeResponse()
+        if isinstance(action, Exception):
+            raise action
+        return action
+
+    def close(self):
+        self.closed = True
+
+
+class ClientTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(dakanu_api.http.client, "HTTPSConnection", _FakeConnection)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        _FakeConnection.created = 0
+        _FakeConnection.script = []
+        old_cache = dict(dakanu_api._ip_cache)
+        dakanu_api._ip_cache.update(at=time.monotonic(), ips=["10.0.0.1"])
+
+        def restore():
+            dakanu_api._ip_cache.clear()
+            dakanu_api._ip_cache.update(old_cache)
+        self.addCleanup(restore)
+
+    def test_reuses_one_connection_for_many_requests(self):
+        client = dakanu_api.Client()
+        _FakeConnection.script = [_FakeResponse(), _FakeResponse()]
+        client.get("/api/summoner/1/cache")
+        client.get("/api/summoner/1/cache")
+        self.assertEqual(_FakeConnection.created, 1)
+
+    def test_retries_with_new_connection_when_reused_one_fails(self):
+        client = dakanu_api.Client()
+        _FakeConnection.script = [_FakeResponse(),
+                                  ConnectionResetError("服务器关掉了连接"),
+                                  _FakeResponse()]
+        self.assertEqual(client.get("/api/summoner/1/cache").status_code, 200)
+        self.assertEqual(client.get("/api/summoner/1/cache").status_code, 200)
+        self.assertEqual(_FakeConnection.created, 2)
+
+    def test_drops_connection_when_server_asks_to_close(self):
+        client = dakanu_api.Client()
+        _FakeConnection.script = [_FakeResponse(will_close=True), _FakeResponse()]
+        client.get("/api/summoner/1/cache")
+        client.get("/api/summoner/1/cache")
+        self.assertEqual(_FakeConnection.created, 2)
+
+    def test_gives_up_after_configured_attempts(self):
+        client = dakanu_api.Client()
+        _FakeConnection.script = [ConnectionResetError("失败")] * dakanu_api.REQUEST_ATTEMPTS
+        with self.assertRaises(dakanu_api.NetworkError):
+            client.get("/api/summoner/1/cache")
+        self.assertEqual(_FakeConnection.created, dakanu_api.REQUEST_ATTEMPTS)
+
+    def test_reports_5xx_after_trying(self):
+        client = dakanu_api.Client()
+        _FakeConnection.script = [_FakeResponse(status=502, body=b"bad gateway")]
+        response = client.get("/api/summoner/1/cache")
+        self.assertEqual(response.status_code, 502)
+
+    def test_decompresses_gzip_response(self):
+        payload = json.dumps({"ok": True}).encode("utf-8")
+        _FakeConnection.script = [_FakeResponse(body=gzip.compress(payload), encoding="gzip")]
+        client = dakanu_api.Client()
+        response = client.get("/api/summoner/1/cache")
+        self.assertEqual(response.json(), {"ok": True})
+
+    def test_ignored_ip_is_skipped(self):
+        def fake_getaddrinfo(*_args, **_kwargs):
+            return [(2, 1, 6, "", ("43.169.13.133", 443)),
+                    (2, 1, 6, "", ("43.169.14.133", 443))]
+
+        with mock.patch.object(dakanu_api.socket, "getaddrinfo", fake_getaddrinfo):
+            dakanu_api._ip_cache.update(at=0.0, ips=[])
+            self.assertEqual(dakanu_api._site_ips(), ["43.169.13.133"])
 
 
 class RecognizerTest(unittest.TestCase):

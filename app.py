@@ -1734,6 +1734,7 @@ class MainWindow(QMainWindow):
         while True:
             item = self.query_queue.get()
             if item is None:
+                client.close()
                 return
             index, name, uid, version, run_id, stop_event, force = item
             if version != self.versions.get(index):
@@ -1776,7 +1777,8 @@ class MainWindow(QMainWindow):
             except dakanu_api.QueryError as error:
                 retryable, message = error.retryable, str(error)
             except dakanu_api.NetworkError as error:
-                retryable, message = True, f"网络错误：{error}"
+                # 底层每个请求已经重试过 3 次，这里再整体重来只会把等待翻倍
+                retryable, message = False, f"网络错误：{error}"
             except ValueError as error:  # 返回的不是 JSON（例如网关错误页）
                 retryable, message = True, f"返回内容异常：{error}"
             if retryable and attempt < len(RETRY_WAITS) and not stop_event.is_set():

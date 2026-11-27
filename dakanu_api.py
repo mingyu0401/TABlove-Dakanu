@@ -1,29 +1,33 @@
 """dakanu.com 战绩查询：游戏名 → UID，再拉取战绩摘要。
 
 连接方式参考 CSAHuan/dsh-klbq 的实测结论：直连域名会在 TLS 握手阶段被重置，
-改为「连 IP + 不带 SNI + Host 头指明站点」。站点两个 IP 的响应速度差好几倍，
-所以每次请求同时发给所有 IP，谁先返回用谁。这条通道只取公开战绩，不发送任何凭据。
+改为「连 IP + 不带 SNI + Host 头指明站点」。站点这条线路的握手本身很不稳定，
+所以同一个 Client 会复用一条 keep-alive 连接，避免每个请求重新握手。
+这条通道只取公开战绩，不发送任何凭据。
 """
+import gzip
 import http.client
 import json
 import socket
 import ssl
-import threading
 import time
 from datetime import datetime
 from urllib.parse import quote
 
 BASE = "https://www.dakanu.com"
 HOST = "www.dakanu.com"
-FALLBACK_IPS = ["43.169.14.133", "43.169.13.133"]
+FALLBACK_IPS = ["43.169.13.133"]
+# 实测从多数网络到这个节点基本不通（ICMP 全丢、握手全部超时），不再参与请求
+IGNORED_IPS = {"43.169.14.133"}
 HEADERS = {
     "Host": HOST,
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
-    "Accept-Encoding": "identity",
+    "Accept-Encoding": "gzip",  # 战绩 JSON 压缩后只有原来的 1/6，这条线路很需要
 }
-REQUEST_TIMEOUT = 30
+REQUEST_TIMEOUT = 8  # 这条线路握手经常直接超时，短超时+多试几次比一次等 30 秒有效得多
+REQUEST_ATTEMPTS = 3
 IP_CACHE_SECONDS = 600
 
 _SSL = ssl.create_default_context()
@@ -77,28 +81,28 @@ def _site_ips():
         ips = sorted({item[4][0] for item in socket.getaddrinfo(HOST, 443, socket.AF_INET)})
     except OSError:
         ips = []
+    ips = [ip for ip in ips if ip not in IGNORED_IPS]
     if not ips:
         ips = FALLBACK_IPS
     _ip_cache.update(at=now, ips=ips)
     return ips
 
 
-def _request_once(ip, method, path, timeout):
-    connection = http.client.HTTPSConnection(ip, 443, timeout=timeout, context=_SSL)
-    try:
-        connection.request(method, path, headers=HEADERS)
-        response = connection.getresponse()
-        return response.status, response.read()
-    finally:
-        connection.close()
-
-
 class Client:
+    """一个 Client 复用一条 keep-alive 连接，握手只做一次。"""
+
     def __init__(self, timeout=REQUEST_TIMEOUT):
         self.timeout = timeout
         self._search_cache = {}
+        self._connections = {}  # IP -> 已建立的连接
 
     def close(self):
+        for connection in self._connections.values():
+            try:
+                connection.close()
+            except OSError:
+                pass
+        self._connections.clear()
         self._search_cache.clear()
 
     def __enter__(self):
@@ -107,35 +111,56 @@ class Client:
     def __exit__(self, *_):
         self.close()
 
+    def _connect(self, ip, timeout):
+        connection = self._connections.get(ip)
+        if connection is None:
+            connection = http.client.HTTPSConnection(ip, 443, timeout=timeout, context=_SSL)
+            self._connections[ip] = connection
+        return connection
+
+    def _drop(self, ip):
+        connection = self._connections.pop(ip, None)
+        if connection is not None:
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    def _send(self, ip, method, path, timeout):
+        connection = self._connect(ip, timeout)
+        connection.request(method, path, headers=HEADERS)
+        response = connection.getresponse()
+        body = response.read()
+        will_close = response.will_close
+        compressed = (response.getheader("Content-Encoding") or "").lower() == "gzip"
+        if will_close:
+            self._drop(ip)  # 服务器要求关闭时丢掉这条，下次重新握手
+        if compressed:
+            body = gzip.decompress(body)
+        return response.status, body
+
     def _request(self, method, path, timeout=None):
         timeout = timeout or self.timeout
-        ips = _site_ips()
-        done = threading.Event()
-        box = {}
         errors = []
-
-        def worker(ip):
-            try:
-                status, body = _request_once(ip, method, path, timeout)
-            except Exception as error:  # 连接被重置、超时等
-                errors.append(error)
-                return
-            if done.is_set():
-                return
-            if status < 500:
-                box.update(status=status, body=body)
-                done.set()
-            else:
-                box.setdefault("fallback", (status, body))
-
-        threads = [threading.Thread(target=worker, args=(ip,), daemon=True) for ip in ips]
-        for thread in threads:
-            thread.start()
-        done.wait(timeout)
-        if "status" in box:
-            return Response(box["status"], box["body"])
-        if "fallback" in box:
-            return Response(*box["fallback"])
+        fallback = None
+        for ip in _site_ips():
+            for attempt in range(REQUEST_ATTEMPTS):
+                reused = ip in self._connections
+                try:
+                    status, body = self._send(ip, method, path, timeout)
+                except Exception as error:
+                    self._drop(ip)
+                    errors.append(error)
+                    # 复用的连接可能已被服务器悄悄关掉：立刻换新连接再试
+                    if reused or attempt + 1 < REQUEST_ATTEMPTS:
+                        continue
+                    break
+                if status < 500:
+                    return Response(status, body)
+                fallback = (status, body)
+                break
+        if fallback is not None:
+            return Response(*fallback)
         raise NetworkError(str(errors[-1]) if errors else "请求失败")
 
     def get(self, path, timeout=None):
