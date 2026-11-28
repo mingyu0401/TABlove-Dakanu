@@ -315,6 +315,7 @@ class MainWindow(QMainWindow):
         self.saved_this_run = False
         self.draft_active = False
         self.run_success = 0
+        self.retried_this_run = False
         self.run_time = ""
         self.entries = []
         self.cell_cache = {}
@@ -423,6 +424,9 @@ class MainWindow(QMainWindow):
         header.addLayout(titles)
         header.addStretch(1)
 
+        self.auto_parse_box = QCheckBox("导入后自动解析")
+        self.auto_parse_box.setToolTip(
+            "勾选后，导入截图或粘贴截图识别完成就直接开始查询，不用再点“开始查询”")
         self.import_btn = self._button("导入截图")
         self.paste_btn = self._button("粘贴截图")
         self.text_btn = self._button("粘贴名单")
@@ -432,11 +436,13 @@ class MainWindow(QMainWindow):
             f"勾选后使用 LLM 识别（{settings.load()['model']}）")
         check_icon = resource_path("check.png")
         if Path(check_icon).exists():
-            self.llm_box.setStyleSheet(
-                'QCheckBox::indicator:checked { image: url("%s"); }'
-                % check_icon.replace("\\", "/"))
+            check_style = 'QCheckBox::indicator:checked { image: url("%s"); }' % (
+                check_icon.replace("\\", "/"))
+            self.llm_box.setStyleSheet(check_style)
+            self.auto_parse_box.setStyleSheet(check_style)
         self.theme_switch = ThemeSwitch()
         self.theme_switch.set_mode(self.theme_mode)
+        header.addWidget(self.auto_parse_box)
         for button in (self.import_btn, self.paste_btn, self.text_btn):
             header.addWidget(button)
         header.addWidget(self.llm_box)
@@ -1487,6 +1493,8 @@ class MainWindow(QMainWindow):
                          f"确认后点“开始查询”")
         self._notice_title()
         self._update_buttons()
+        if self.auto_parse_box.isChecked():
+            self._start_query()
 
     def _on_ocr_error(self, message, token):
         if token != self.ocr_token:
@@ -1607,6 +1615,7 @@ class MainWindow(QMainWindow):
             self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
             self.saved_this_run = False
         self.run_success = 0
+        self.retried_this_run = False
         self.rows = {}
         self.done = 0
         self.total = 0
@@ -1702,6 +1711,7 @@ class MainWindow(QMainWindow):
         if not self.run_time:
             self.run_time = datetime.now().strftime("%Y-%m-%d %H:%M")
         self.saved_this_run = False
+        self.retried_this_run = False
         for index, name, uid in valid:
             self.versions[index] = self.versions.get(index, 0) + 1
             self.rows.pop(index, None)
@@ -1895,6 +1905,14 @@ class MainWindow(QMainWindow):
         ok = sum(1 for row in self.rows.values() if not row.get("error"))
         failed = len(self.rows) - ok
         cache_hint = f"，其中 {self.cache_hits} 条来自 12 小时缓存" if self.cache_hits else ""
+        if not stopped and failed and not self.retried_this_run:
+            # 全部查完后自动把失败项再试一次，每轮查询只自动重试一次
+            self.retried_this_run = True
+            self._retry_failed()
+            self.saved_this_run = True  # 重试结果覆盖同一条历史记录
+            self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{cache_hint}；"
+                             f"正在自动重试失败项")
+            return
         if stopped:
             self._set_status(f"已停止：成功 {ok} 条{cache_hint}，未完成的行已标记停止；"
                              f"结果已保存到历史记录")
