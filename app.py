@@ -65,7 +65,7 @@ WINRATE_COL = 13
 STATUS_COL = 14
 RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
-ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬")
+ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬", "I")
 
 
 def _text(value):
@@ -889,8 +889,9 @@ class MainWindow(QMainWindow):
         self.add_btn.setEnabled(idle)
         self.delete_history_btn.setEnabled(idle)
         self.clear_history_btn.setEnabled(idle)
+        # 符号按钮在查询中也要能点：改名不分查询状态，只有截图识别时才不能改
         for button in getattr(self, "symbol_buttons", []):
-            button.setEnabled(idle)
+            button.setEnabled(not self.recognizing)
         self.llm_box.setEnabled(not self.recognizing)
 
     def _notice_title(self):
@@ -934,9 +935,20 @@ class MainWindow(QMainWindow):
             status,
         ]
 
+    def _editing_cell(self):
+        """正在编辑的单元格 (行, 列)，没有在编辑时返回 None。"""
+        editor = self._table_editor()
+        if editor is None:
+            return None
+        index = self.table.currentIndex()
+        if index.isValid():
+            return index.row(), index.column()
+        return None
+
     def _set_row(self, index, row, status=None):
         values = self._row_values(index, row, status)
         team = QBrush(QColor(self._team_color(index)))
+        editing = self._editing_cell()
         self._updating = True
         try:
             for col, text in enumerate(values):
@@ -944,6 +956,10 @@ class MainWindow(QMainWindow):
                 if item is None:
                     item = QTableWidgetItem()
                     self.table.setItem(index, col, item)
+                # 这一格正在编辑时整格跳过：改它的任何数据都会让 Qt 关掉编辑器，
+                # 正在输入的名字就丢了。行底色在编辑期间不变，等提交时再统一重绘。
+                if editing == (index, col):
+                    continue
                 item.setText(text)
                 item.setBackground(team)
                 if col in (NAME_COL, UID_COL):
@@ -964,8 +980,8 @@ class MainWindow(QMainWindow):
                 item.setForeground(QBrush(QColor(self._text_color(col, row, values[STATUS_COL]))))
         finally:
             self._updating = False
-        self.cell_cache[(index, NAME_COL)] = values[NAME_COL].strip()
-        self.cell_cache[(index, UID_COL)] = values[UID_COL].strip()
+        self.cell_cache[(index, NAME_COL)] = self._cell_text(index, NAME_COL)
+        self.cell_cache[(index, UID_COL)] = self._cell_text(index, UID_COL)
         if hasattr(self, "stat_timer"):
             self._refresh_stat_highlights()
 
@@ -1108,7 +1124,10 @@ class MainWindow(QMainWindow):
                 self._restore_row(index)
                 return
             color = QBrush(QColor(self.p["flash"][frame]))
+            editing = self._editing_cell()
             for col in range(len(COLUMNS)):
+                if editing == (index, col):
+                    continue  # 改正在编辑的格子会关掉编辑器，输入就丢了
                 item = self.table.item(index, col)
                 if item is not None:
                     item.setBackground(color)
@@ -1122,7 +1141,10 @@ class MainWindow(QMainWindow):
 
     def _restore_row(self, index):
         team = QBrush(QColor(self._team_color(index)))
+        editing = self._editing_cell()
         for col in range(len(COLUMNS)):
+            if editing == (index, col):
+                continue
             item = self.table.item(index, col)
             if item is not None:
                 item.setBackground(team)
@@ -1224,8 +1246,11 @@ class MainWindow(QMainWindow):
             else:
                 winners[key] = tip
 
+        editing = self._editing_cell()
         for index in range(self.table.rowCount()):
             for col in (LEVEL_COL, UID_COL, DAMAGE_COL, PRIVACY_COL, WINRATE_COL):
+                if editing == (index, col):
+                    continue  # 改正在编辑的格子会关掉编辑器，输入就丢了
                 item = self.table.item(index, col)
                 if item is not None:
                     item.setToolTip("")
@@ -1320,6 +1345,8 @@ class MainWindow(QMainWindow):
         if QApplication.keyboardModifiers() & (
                 Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
             return
+        # 记下正在编辑的格子，后面重绘表格时要跳过它
+        self.table.setCurrentCell(row, col)
         self.table.edit(self.table.model().index(row, col))
         QTimer.singleShot(0, self._select_editor_text)
 
@@ -1336,7 +1363,7 @@ class MainWindow(QMainWindow):
         return None
 
     def _insert_id_symbol(self, symbol):
-        if self.busy or self.recognizing:
+        if self.recognizing:
             return
         editor = self._table_editor()
         if editor is not None:
