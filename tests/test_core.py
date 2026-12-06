@@ -185,6 +185,78 @@ class ToRowTest(unittest.TestCase):
         self.assertTrue(dakanu_api.to_row("甲", data)["cache_hit"])
 
 
+class ResolveUidTest(unittest.TestCase):
+    """同名玩家有多个时，自动挑有战绩数据的那个。"""
+
+    class _Client:
+        def __init__(self, suggestions, caches):
+            self.suggestions = suggestions
+            self.caches = caches
+            self.cache_requests = 0
+
+        def get(self, path, timeout=None):
+            if path.startswith("/api/search/players"):
+                body = json.dumps({"suggestions": self.suggestions}).encode("utf-8")
+                return dakanu_api.Response(200, body)
+            for uid, data in self.caches.items():
+                if f"/api/summoner/{uid}/cache" in path:
+                    self.cache_requests += 1
+                    if data is None:
+                        return dakanu_api.Response(204, b"")
+                    return dakanu_api.Response(200, json.dumps(data).encode("utf-8"))
+            return dakanu_api.Response(404, b"{}")
+
+    @staticmethod
+    def _suggestion(uid, level=None):
+        return {"playerId": uid, "nickname": "粉毛飞飞鱼", "exact": True, "level": level}
+
+    @staticmethod
+    def _profile(ranked=True):
+        return {"ok": True, "profile": {
+            "player": {"id": "1", "nickname": "粉毛飞飞鱼", "level": 325},
+            "rank": {"segment": 20},
+            "modes": [{"mode": dakanu_api.RANKED_MODE, "rounds": 30}] if ranked else [],
+        }}
+
+    def test_single_exact_name_needs_no_extra_request(self):
+        client = self._Client([self._suggestion("1")], {})
+        self.assertEqual(dakanu_api.resolve_uid(client, "粉毛飞飞鱼"), ("1", None))
+        self.assertEqual(client.cache_requests, 0)
+
+    def test_picks_the_account_with_ranked_data(self):
+        client = self._Client([self._suggestion("3030594", 325), self._suggestion("3620418")],
+                              {"3030594": self._profile(ranked=True), "3620418": None})
+        uid, note = dakanu_api.resolve_uid(client, "粉毛飞飞鱼")
+        self.assertEqual(uid, "3030594")
+        self.assertIn("已选有战绩", note)
+        self.assertIn("3030594", note)
+
+    def test_prefers_ranked_over_merely_cached(self):
+        client = self._Client([self._suggestion("1", 400), self._suggestion("2", 100)],
+                              {"1": self._profile(ranked=False), "2": self._profile(ranked=True)})
+        uid, _note = dakanu_api.resolve_uid(client, "粉毛飞飞鱼")
+        self.assertEqual(uid, "2")
+
+    def test_falls_back_to_higher_level(self):
+        client = self._Client([self._suggestion("1", 120), self._suggestion("2", 300)],
+                              {"1": None, "2": None})
+        uid, note = dakanu_api.resolve_uid(client, "粉毛飞飞鱼")
+        self.assertEqual(uid, "2")
+        self.assertIn("等级更高", note)
+
+    def test_raises_when_indistinguishable(self):
+        client = self._Client([self._suggestion("1"), self._suggestion("2")],
+                              {"1": None, "2": None})
+        with self.assertRaises(dakanu_api.QueryError):
+            dakanu_api.resolve_uid(client, "粉毛飞飞鱼")
+
+    def test_raises_when_two_accounts_score_the_same(self):
+        client = self._Client([self._suggestion("1", 325), self._suggestion("2", 325)],
+                              {"1": self._profile(), "2": self._profile()})
+        with self.assertRaises(dakanu_api.QueryError):
+            dakanu_api.resolve_uid(client, "粉毛飞飞鱼")
+
+
 class CacheTextTest(unittest.TestCase):
     def test_age_and_status(self):
         now = time.time() * 1000

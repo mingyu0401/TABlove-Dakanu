@@ -910,7 +910,7 @@ class MainWindow(QMainWindow):
             elif row.get("no_ranked"):
                 status = "无排位数据"
             elif row.get("note"):
-                status = "近似匹配"
+                status = "同名已选" if row["note"].startswith("同名") else "近似匹配"
             elif row.get("cache_hit"):
                 status = dakanu_api.cache_status_text(row.get("cache_at"))
             else:
@@ -972,7 +972,7 @@ class MainWindow(QMainWindow):
                 else:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == STATUS_COL:
-                    tips = [row.get("warning") or "",
+                    tips = [row.get("warning") or "", row.get("note") or "",
                             dakanu_api.cache_detail_text(row.get("cache_at")) or ""]
                     if row.get("incomplete"):
                         tips.append("网站资料暂时不完整，最常用英雄按已有对局统计，可能偏少")
@@ -988,7 +988,7 @@ class MainWindow(QMainWindow):
     def _status_color(self, status):
         if status == "已完成":
             return self.p["success"]
-        if status in ("近似匹配", "更新未完成", "无排位数据"):
+        if status in ("近似匹配", "更新未完成", "无排位数据", "同名已选"):
             return self.p["warn"]
         if status == "查询失败":
             return self.p["danger"]

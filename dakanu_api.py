@@ -320,6 +320,35 @@ def _error_text(response):
         return f"HTTP {response.status_code}"
 
 
+def _pick_same_name(client, candidates):
+    """多个同名玩家时挑一个：有排位战绩的 > 有缓存的 > 等级高的。
+
+    完全分不出高低时报错，让用户自己填 UID，不替用户猜。
+    """
+    scored = []
+    for item in candidates:
+        uid = item.get("playerId")
+        if not uid:
+            continue
+        try:
+            data = fetch_cache(client, uid)
+        except QueryError:
+            data = None
+        profile = (data or {}).get("profile") or {}
+        ranked = bool(_ranked_mode(profile))
+        scored.append((ranked, data is not None, item.get("level") or 0, uid))
+    if not scored:
+        raise QueryError("存在多个同名玩家，请改填 UID")
+    scored.sort(reverse=True)
+    ranked, cached, level, uid = scored[0]
+    if not ranked and not cached and not level:
+        raise QueryError("存在多个同名玩家，请改填 UID")
+    if len(scored) > 1 and scored[0][:3] == scored[1][:3]:
+        raise QueryError("存在多个同名玩家，请改填 UID")
+    reason = "有战绩" if ranked else ("有缓存" if cached else "等级更高")
+    return uid, f"同名玩家有 {len(scored)} 个，已选{reason}的 UID {uid}"
+
+
 def resolve_uid(client, name):
     """返回 (uid, 近似说明)。没有精确同名时退回最接近的搜索结果并在说明里注明。"""
     if name.isdigit():
@@ -332,7 +361,7 @@ def resolve_uid(client, name):
     if len(exact) == 1:
         return exact[0]["playerId"], None
     if len(exact) > 1:
-        raise QueryError("存在多个同名玩家，请改填 UID")
+        return _pick_same_name(client, exact)
     same_ignoring_case = [
         item for item in suggestions
         if (item.get("nickname") or "").lower() == name.lower()
