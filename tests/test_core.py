@@ -346,6 +346,58 @@ class LlmParseTest(unittest.TestCase):
         self.assertEqual(llm_ocr.parse_names("明雨MY\n\n\n"), ["明雨MY"])
 
 
+class LlmMessageTest(unittest.TestCase):
+    """content 为 null 时不能变成字符串 "None"，否则会被当成识别结果。"""
+
+    def test_null_content_returns_empty(self):
+        body = {"choices": [{"message": {"content": None}}]}
+        self.assertEqual(llm_ocr._message_text(body), "")
+
+    def test_missing_content_returns_empty(self):
+        body = {"choices": [{"message": {"role": "assistant"}}]}
+        self.assertEqual(llm_ocr._message_text(body), "")
+
+    def test_list_content_skips_empty_parts(self):
+        body = {"choices": [{"message": {"content": [
+            {"type": "text", "text": "明雨"},
+            {"type": "text", "text": None},
+            {"type": "image_url"},
+        ]}}]}
+        self.assertEqual(llm_ocr._message_text(body), "明雨")
+
+    def test_recognize_raises_when_content_is_null(self):
+        body = {"choices": [{"message": {"content": None}}]}
+        config = {"base_url": "http://127.0.0.1:1/v1", "api_key": "", "model": "m"}
+        with mock.patch.object(llm_ocr, "_request_json", return_value=body), \
+                mock.patch.object(llm_ocr, "_image_data_url", return_value="data:x"):
+            with self.assertRaises(RuntimeError) as context:
+                llm_ocr.recognize("whatever", config)
+        self.assertIn("没有从截图里读到玩家名", str(context.exception))
+
+
+class LlmBudgetTest(unittest.TestCase):
+    def test_max_tokens_leaves_room_for_thinking(self):
+        self.assertGreaterEqual(llm_ocr.MAX_TOKENS, 256 * 1024)
+
+    def test_all_requests_use_the_same_large_budget(self):
+        payloads = []
+
+        def fake_request(url, api_key, payload=None, timeout=None, method="POST"):
+            payloads.append(payload)
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+        config = {"base_url": "http://127.0.0.1:1/v1", "api_key": "", "model": "m"}
+        with mock.patch.object(llm_ocr, "_request_json", fake_request), \
+                mock.patch.object(llm_ocr, "_test_image_data_url", return_value="data:x"), \
+                mock.patch.object(llm_ocr, "_image_data_url", return_value="data:x"):
+            llm_ocr.test_connection(config)
+            llm_ocr.recognize("whatever", config)
+            llm_ocr.complete("分析一下", config)
+        self.assertEqual(len(payloads), 3)
+        for payload in payloads:
+            self.assertEqual(payload["max_tokens"], llm_ocr.MAX_TOKENS)
+
+
 class LlmReasoningTest(unittest.TestCase):
     def test_reasoning_effort_only_when_chosen(self):
         payload = {}

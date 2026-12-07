@@ -14,6 +14,8 @@ from recognizer import clean_name
 
 TIMEOUT = 120
 TEST_TIMEOUT = 30
+# 开启思考强度后思考 token 也算进 completion_tokens，预算给小了输出会被吃光
+MAX_TOKENS = 256 * 1024
 
 PROMPT = ("这是一张《卡拉彼丘》对战结算截图。请从上到下依次读出双方 10 名玩家的游戏名"
           "（不要左侧序号），每行一个名字，共 10 行；不要输出解释、编号或标点。"
@@ -90,9 +92,13 @@ def _message_text(body):
         message = body["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as error:
         raise RuntimeError("接口返回格式异常，缺少 choices[0].message") from error
-    content = message.get("content", "")
+    content = message.get("content")
+    if content is None:
+        # 模型被思考 token 吃光预算时 content 会是 null，不能变成字符串 "None"
+        return ""
     if isinstance(content, list):
-        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        content = "".join(part.get("text", "") for part in content
+                          if isinstance(part, dict) and part.get("text"))
     return str(content)
 
 
@@ -164,7 +170,7 @@ def test_connection(config=None):
     payload = {
         "model": cfg["model"],
         "temperature": 0,
-        "max_tokens": 16,
+        "max_tokens": MAX_TOKENS,
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": TEST_PROMPT},
             {"type": "image_url", "image_url": {"url": _test_image_data_url()}},
@@ -182,7 +188,7 @@ def test_connection(config=None):
     return {"elapsed": time.monotonic() - start, "reply": reply[:40]}
 
 
-def complete(prompt, config=None, timeout=TIMEOUT, max_tokens=800):
+def complete(prompt, config=None, timeout=TIMEOUT, max_tokens=MAX_TOKENS):
     """纯文字提问，用于胜率分析；返回模型的回答文本。"""
     cfg = _config(config)
     payload = {
@@ -210,7 +216,7 @@ def recognize(source, config=None):
     payload = {
         "model": cfg["model"],
         "temperature": 0,
-        "max_tokens": 800,
+        "max_tokens": MAX_TOKENS,
         "messages": [{"role": "user", "content": [
             {"type": "text", "text": PROMPT},
             {"type": "image_url", "image_url": {"url": _image_data_url(source)}},
