@@ -1,8 +1,9 @@
-"""dakanu.com 战绩查询：游戏名 → UID，再拉取战绩摘要。
+"""dakanu.cn 战绩查询：游戏名 → UID，再拉取战绩摘要。
 
-连接方式参考 CSAHuan/dsh-klbq 的实测结论：直连域名会在 TLS 握手阶段被重置，
-改为「连 IP + 不带 SNI + Host 头指明站点」。站点这条线路的握手本身很不稳定，
-所以同一个 Client 会复用一条 keep-alive 连接，避免每个请求重新握手。
+站点已从 www.dakanu.com 迁移到 dakanu.cn（不带 www，www.dakanu.cn 不存在），
+新站挂在腾讯云 EdgeOne 上，握手正常，不再需要旧站那套「连 IP + 不带 SNI」的绕行方式。
+这里仍然保留「连 IP + Host 头指明站点」的形式（EdgeOne 同样接受），并且同一个 Client
+会复用一条 keep-alive 连接，避免每个请求重新握手。
 这条通道只取公开战绩，不发送任何凭据。
 """
 import gzip
@@ -14,17 +15,19 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
-BASE = "https://www.dakanu.com"
-HOST = "www.dakanu.com"
-FALLBACK_IPS = ["43.169.13.133"]
-# 实测从多数网络到这个节点基本不通（ICMP 全丢、握手全部超时），不再参与请求
-IGNORED_IPS = {"43.169.14.133"}
+BASE = "https://dakanu.cn"
+HOST = "dakanu.cn"
+# 新站是 EdgeOne 节点，IP 会随调度变化；解析失败时用最近一次实测可达的节点兜底
+FALLBACK_IPS = ["39.173.157.75", "117.148.171.197", "112.13.210.221"]
+# 旧站（dakanu.com）节点，迁移后已不再服务，不要再参与请求
+IGNORED_IPS = {"43.169.13.133", "43.169.14.133", "43.174.246.41", "43.174.247.41"}
 HEADERS = {
     "Host": HOST,
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
     "Accept-Encoding": "gzip",  # 战绩 JSON 压缩后只有原来的 1/6，这条线路很需要
+    "X-Karabi-Region": "cn",  # 新站前端所有接口都带这个头，缺了会被当成未指定大区
 }
 REQUEST_TIMEOUT = 8  # 这条线路握手经常直接超时，短超时+多试几次比一次等 30 秒有效得多
 REQUEST_ATTEMPTS = 3
@@ -315,9 +318,13 @@ def cache_detail_text(fetched_at):
 
 def _error_text(response):
     try:
-        return response.json().get("error") or f"HTTP {response.status_code}"
+        payload = response.json()
     except ValueError:
         return f"HTTP {response.status_code}"
+    # 新站把「站点查询会话不可用」单独报出来，这个客户端没法自己建立，翻译成用户能懂的话
+    if payload.get("code") == "session_required":
+        return "网站查询服务暂时不可用，请稍后重试"
+    return payload.get("error") or f"HTTP {response.status_code}"
 
 
 def _pick_same_name(client, candidates):
@@ -376,7 +383,7 @@ def resolve_uid(client, name):
 
 def fetch_cache(client, uid):
     """已有缓存返回战绩 JSON，没有缓存（204）返回 None。"""
-    response = client.get(f"{BASE}/api/summoner/{uid}/cache")
+    response = client.get(f"/api/summoner/{uid}/cache")
     if response.status_code == 204:
         return None
     if response.status_code != 200:
@@ -427,7 +434,10 @@ def query_player(client, uid, name, progress, force=False):
             state = job.get("state")
             if state == "failed":
                 # 上游刷新失败通常要过一阵才能再查，交给“重试失败项”，不在这里空等
-                message = (job.get("error") or {}).get("message") or "刷新失败，请稍后重试"
+                error = job.get("error") or {}
+                message = error.get("message") or "刷新失败，请稍后重试"
+                if error.get("code") == "session_required":
+                    message = "网站查询服务暂时不可用，请稍后重试"
                 if data is not None:
                     data["_cache_hit"] = True
                     return _with_warning(data, message)

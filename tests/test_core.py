@@ -808,12 +808,39 @@ class ClientTest(unittest.TestCase):
 
     def test_ignored_ip_is_skipped(self):
         def fake_getaddrinfo(*_args, **_kwargs):
-            return [(2, 1, 6, "", ("43.169.13.133", 443)),
+            return [(2, 1, 6, "", ("39.173.157.75", 443)),
                     (2, 1, 6, "", ("43.169.14.133", 443))]
 
         with mock.patch.object(dakanu_api.socket, "getaddrinfo", fake_getaddrinfo):
             dakanu_api._ip_cache.update(at=0.0, ips=[])
-            self.assertEqual(dakanu_api._site_ips(), ["43.169.13.133"])
+            self.assertEqual(dakanu_api._site_ips(), ["39.173.157.75"])
+
+    def test_uses_fallback_ips_when_dns_fails(self):
+        def fake_getaddrinfo(*_args, **_kwargs):
+            raise OSError("DNS 解析失败")
+
+        with mock.patch.object(dakanu_api.socket, "getaddrinfo", fake_getaddrinfo):
+            dakanu_api._ip_cache.update(at=0.0, ips=[])
+            self.assertEqual(dakanu_api._site_ips(), dakanu_api.FALLBACK_IPS)
+
+    def test_sends_region_header(self):
+        self.assertEqual(dakanu_api.HEADERS["Host"], "dakanu.cn")
+        self.assertEqual(dakanu_api.HEADERS["X-Karabi-Region"], "cn")
+
+
+class ErrorTextTest(unittest.TestCase):
+    def test_translates_session_required(self):
+        body = json.dumps({"ok": False, "code": "session_required",
+                           "error": "查询会话不可用或已过期"}).encode("utf-8")
+        response = dakanu_api.Response(409, body)
+        self.assertEqual(dakanu_api._error_text(response), "网站查询服务暂时不可用，请稍后重试")
+
+    def test_keeps_other_errors(self):
+        body = json.dumps({"ok": False, "error": "上游服务繁忙"}).encode("utf-8")
+        self.assertEqual(dakanu_api._error_text(dakanu_api.Response(500, body)), "上游服务繁忙")
+
+    def test_falls_back_to_status_code(self):
+        self.assertEqual(dakanu_api._error_text(dakanu_api.Response(502, b"<html>")), "HTTP 502")
 
 
 class RecognizerTest(unittest.TestCase):

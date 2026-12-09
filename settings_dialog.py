@@ -409,7 +409,7 @@ class SettingsDialog(QDialog):
         self.dakanu_icon = QLabel()
         dakanu_titles = QVBoxLayout()
         dakanu_titles.setSpacing(2)
-        dakanu_name = QLabel("dakanu.com")
+        dakanu_name = QLabel("dakanu.cn")
         dakanu_name.setObjectName("settingsSection")
         dakanu_desc = QLabel("战绩数据来源，感谢其公开接口")
         dakanu_desc.setObjectName("hint")
@@ -428,8 +428,8 @@ class SettingsDialog(QDialog):
         card, card_layout = self._card()
         card_layout.addWidget(self._section("致谢"))
         thanks = QLabel(
-            "本程序的战绩数据来自 dakanu.com 的公开接口，感谢站方长期维护。"
-            "程序与 dakanu.com 无隶属关系。")
+            "本程序的战绩数据来自 dakanu.cn 的公开接口，感谢站方长期维护。"
+            "程序与 dakanu.cn 无隶属关系。")
         thanks.setObjectName("hint")
         thanks.setWordWrap(True)
         card_layout.addWidget(thanks)
