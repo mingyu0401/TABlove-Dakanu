@@ -316,6 +316,7 @@ class MainWindow(QMainWindow):
         self.draft_active = False
         self.run_success = 0
         self.retried_this_run = False
+        self.run_indexes = set()  # 本轮实际查询过的行号，自动重试只覆盖这些行
         self.run_time = ""
         self.entries = []
         self.cell_cache = {}
@@ -1643,6 +1644,7 @@ class MainWindow(QMainWindow):
             self.saved_this_run = False
         self.run_success = 0
         self.retried_this_run = False
+        self.run_indexes = set()
         self.rows = {}
         self.done = 0
         self.total = 0
@@ -1683,8 +1685,10 @@ class MainWindow(QMainWindow):
             self.total = 0
             self.cache_hits = 0
             self.run_success = 0
+            self.run_indexes = set()
             with self._start_lock:
                 self._next_start = 0.0
+        self.run_indexes.add(index)
         self.total += 1
         self.pending += 1
         self.query_queue.put((index, name, uid, self.versions.get(index, 0),
@@ -1692,8 +1696,11 @@ class MainWindow(QMainWindow):
         self._notice_title()
         self._update_buttons()
 
-    def _retry_failed(self):
+    def _retry_failed(self, only=None):
+        """重新排队失败行；only 给定时只处理这些行（自动重试用，避免波及没选中的行）。"""
         failed = [index for index, row in self.rows.items() if row.get("error")]
+        if only is not None:
+            failed = [index for index in failed if index in only]
         if not failed:
             return
         count = 0
@@ -1932,13 +1939,16 @@ class MainWindow(QMainWindow):
         ok = sum(1 for row in self.rows.values() if not row.get("error"))
         failed = len(self.rows) - ok
         cache_hint = f"，其中 {self.cache_hits} 条来自 12 小时缓存" if self.cache_hits else ""
-        if not stopped and failed and not self.retried_this_run:
-            # 全部查完后自动把失败项再试一次，每轮查询只自动重试一次
+        run_failed = [index for index in self.run_indexes
+                      if (self.rows.get(index) or {}).get("error")]
+        if not stopped and run_failed and not self.retried_this_run:
+            # 全部查完后自动把本轮失败的行再试一次，每轮查询只自动重试一次；
+            # 只动本轮查过的行，“仅查询选中”不会因此把没选中的失败项也带上
             self.retried_this_run = True
-            self._retry_failed()
+            self._retry_failed(only=set(run_failed))
             self.saved_this_run = True  # 重试结果覆盖同一条历史记录
             self._set_status(f"查询结束：成功 {ok} 条，失败 {failed} 条{cache_hint}；"
-                             f"正在自动重试失败项")
+                             f"正在自动重试本轮失败的 {len(run_failed)} 条")
             return
         if stopped:
             self._set_status(f"已停止：成功 {ok} 条{cache_hint}，未完成的行已标记停止；"
