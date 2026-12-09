@@ -38,8 +38,9 @@ _SSL.check_hostname = False
 _SSL.verify_mode = ssl.CERT_NONE
 _ip_cache = {"at": 0.0, "ips": []}
 ID_INTERVAL = 5.0  # 两个 ID 之间至少间隔（秒）
-POLL_INTERVAL = 3.0  # 服务器刷新数据时的轮询间隔
-POLL_TIMEOUT = 30.0
+POLL_INTERVAL = 1.5  # 服务器刷新数据时的轮询间隔，和网页端一致
+POLL_TIMEOUT = 90.0  # 网页端等待上限就是 90 秒，短了会在服务端还在跑时就放弃
+REFRESH_TIMEOUT = 20  # 触发刷新这一个请求单独放宽，它比普通读取慢得多
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 RANKED_MODE = "RoomMode_RANK_BOMB"  # 网站「排位」页签对应的模式
 
@@ -410,7 +411,8 @@ def query_player(client, uid, name, progress, force=False):
         return data
 
     progress("服务器刷新中")
-    response = client.post(f"/api/summoner/{uid}/refresh?nickname={quote(name)}")
+    response = client.post(f"/api/summoner/{uid}/refresh?nickname={quote(name)}",
+                           timeout=REFRESH_TIMEOUT)
     if response.status_code not in (200, 202):
         raise QueryError(_error_text(response),
                          retryable=response.status_code in RETRYABLE_STATUS)
@@ -422,7 +424,7 @@ def query_player(client, uid, name, progress, force=False):
     while True:
         now = time.monotonic()
         if now >= next_tick:
-            progress(f"服务器刷新中 {int(now - started)}s")
+            progress(f"刷新中 {int(now - started)}/{int(POLL_TIMEOUT)}s")
             next_tick = now + 1.0
         if now >= next_poll:
             status = client.get(f"/api/summoner/{uid}/refresh?nickname={quote(name)}")
