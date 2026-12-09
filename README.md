@@ -10,7 +10,7 @@
 4. 表格最下面一行下方有“添加一行”；左侧“新开查询”会立即在查询历史最上方新增一条“待查询”记录。
 5. 不想用截图时，点“粘贴名单”，每行一个游戏名或 UID，导入后同样先核对再点“开始查询”。
 6. 点“复制文案”把全部结果复制成一段文本；每次查询自动保存到左侧历史记录。
-7. 查询失败（站点超时）的行会标红，每个请求会自动重试；全部查完后还会自动把失败项再重试一次，仍失败可手动点“重试失败项”只重查这些行。选中任意行点“申请刷新选中”会跳过缓存，请求服务器刷新这一行的最新数据。
+7. 查询失败（站点超时）的行会标红，每个请求会自动重试；全部查完后还会自动把失败项再重试一次，仍失败可手动点“重试失败项”只重查这些行——点它会先弹出内置浏览器，在 dakanu.cn 逐个搜这些名字，让网站把战绩刷出来后再重新查询。选中任意行点“申请刷新选中”会跳过缓存，请求服务器刷新这一行的最新数据。
 8. 表格显示当前段位、最高段位、本赛季最高、最常用英雄（按场次）和爆头率；段位使用简称，超弦/奇点会显示分数和全服排名，例如“超弦 162分 top20”“奇点 230分 top23”。最常用英雄使用常用简称（如“卡牌”“蝴蝶”）。1 到 5 行和 6 到 10 行底色不同，分别对应上下两队。全场最高回合伤害、最大 UID、最低等级、最高胜率和开启隐私保护的单元格会加炫彩描边。
 9. 拖动表头列边界可以调整列宽；窗口化时在表格内按住 Shift 滚动滚轮可以左右滚动，最大化时各列会按比例铺满表格宽度，还原后恢复原来的列宽。
 10. 查询历史与对战名单之间、对战名单与下方操作区之间、以及下方“复制文案预览”和“LLM 胜率分析”之间都有分隔条，可以拖动调整宽高；窗口大小、位置和各分隔条位置在退出（或收进托盘）时自动保存，下次打开自动恢复。
@@ -53,7 +53,7 @@
 ```
 pip install -r requirements.txt
 python app.py
-pyinstaller --noconfirm --onedir --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "sun.png;." --add-data "monitor.png;." --add-data "moon.png;." --add-data "chevron.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 app.py
+pyinstaller --noconfirm --onedir --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "sun.png;." --add-data "monitor.png;." --add-data "moon.png;." --add-data "chevron.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 --collect-all webview --collect-all pythonnet --collect-all clr_loader --hidden-import webview.platforms.win32 app.py
 ```
 
 目录版输出在 `dist/DakanuQuery`，整个文件夹可以移动到任意位置运行；历史记录和缓存在其中的 `DakanuQuery_data`。

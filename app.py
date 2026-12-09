@@ -1,8 +1,10 @@
 """KLBQ赛前分析：对战截图 → 玩家 dakanu 战绩查询（PySide6 界面）。"""
 import colorsys
 import ctypes
+import json
 import math
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -90,6 +92,8 @@ class Bridge(QObject):
     idle = Signal(int)
     analysis_done = Signal(str, int)
     analysis_error = Signal(str, int)
+    web_progress = Signal(str)
+    web_done = Signal(bool)
 
 
 class _HeaderView(QHeaderView):
@@ -343,6 +347,7 @@ class MainWindow(QMainWindow):
         self.tray = None
         self.tray_menu = None
         self.tray_hint_shown = False
+        self.refreshing = False  # 内置浏览器正在刷新失败项
 
         self.bridge = Bridge()
         self.bridge.ocr_update.connect(self._on_ocr_update)
@@ -355,6 +360,8 @@ class MainWindow(QMainWindow):
         self.bridge.idle.connect(self._on_idle)
         self.bridge.analysis_done.connect(self._on_analysis)
         self.bridge.analysis_error.connect(self._on_analysis_error)
+        self.bridge.web_progress.connect(self._on_web_progress)
+        self.bridge.web_done.connect(self._on_web_done)
 
         self.stat_timer = QTimer(self)
         self.stat_timer.setInterval(90)
@@ -506,10 +513,12 @@ class MainWindow(QMainWindow):
         self.query_btn.setToolTip(
             "只查询选中的行（可按住 Ctrl 多选），命中 12 小时缓存时直接用缓存")
         self.retry_btn = self._button("重试失败项")
+        self.retry_btn.setToolTip(
+            "先用内置浏览器在 dakanu.cn 搜一遍失败项，让网站把战绩刷出来，再重新查询")
         self.stop_btn = self._button("停止", "danger")
         self.requery_btn.clicked.connect(self._requery_selected)
         self.query_btn.clicked.connect(self._query_selected)
-        self.retry_btn.clicked.connect(self._retry_failed)
+        self.retry_btn.clicked.connect(self._on_retry_clicked)
         self.stop_btn.clicked.connect(self._stop_query)
         actions.addWidget(self.query_btn)
         actions.addWidget(self.requery_btn)
@@ -869,7 +878,7 @@ class MainWindow(QMainWindow):
         self.dot.setStyleSheet(f"background: {dot_color}; border-radius: 4px;")
 
     def _update_buttons(self):
-        idle = not self.busy
+        idle = not self.busy and not self.refreshing
         names = self._names()
         has_errors = any(row.get("error") for row in self.rows.values())
         self.import_btn.setEnabled(idle)
@@ -1696,13 +1705,30 @@ class MainWindow(QMainWindow):
         self._notice_title()
         self._update_buttons()
 
-    def _retry_failed(self, only=None):
-        """重新排队失败行；only 给定时只处理这些行（自动重试用，避免波及没选中的行）。"""
+    def _on_retry_clicked(self):
+        self._retry_failed(use_browser=True)
+
+    def _retry_failed(self, only=None, use_browser=False):
+        """重新排队失败行；only 给定时只处理这些行（自动重试用，避免波及没选中的行）。
+
+        use_browser=True 时先让内置浏览器在 dakanu.cn 搜一遍，等网站把战绩刷进缓存再排队。
+        """
         failed = [index for index, row in self.rows.items() if row.get("error")]
         if only is not None:
             failed = [index for index in failed if index in only]
         if not failed:
             return
+        if use_browser:
+            keywords = []
+            for index in sorted(failed):
+                name = self._cell_text(index, NAME_COL)
+                uid = self._cell_text(index, UID_COL)
+                keyword = name or (uid if uid.isdigit() else "")
+                if keyword and keyword not in keywords:
+                    keywords.append(keyword)
+            if keywords:
+                self._start_web_refresh(keywords)
+                return
         count = 0
         for index in sorted(failed):
             name = self._cell_text(index, NAME_COL)
@@ -1717,6 +1743,68 @@ class MainWindow(QMainWindow):
         if count:
             self._set_status(f"{count} 个失败项已重新排队")
             self.saved_this_run = False
+
+    def _start_web_refresh(self, keywords):
+        """后台起一个进程跑内置浏览器，在 dakanu.cn 逐个搜这些名字。"""
+        if self.refreshing or self.busy or self.recognizing:
+            return
+        self.refreshing = True
+        self._update_buttons()
+        self._set_status(f"正在用内置浏览器刷新 {len(keywords)} 个失败项…")
+        threading.Thread(target=self._web_refresh_worker, args=(keywords,),
+                         daemon=True).start()
+
+    def _web_refresh_worker(self, keywords):
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, "--web-refresh"]
+        else:
+            command = [sys.executable,
+                       str(Path(__file__).resolve().with_name("web_refresh.py")),
+                       "--web-refresh"]
+        for keyword in keywords:
+            command += ["--name", keyword]
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, text=True,
+                                       encoding="utf-8", errors="replace")
+        except OSError as error:
+            self.bridge.web_progress.emit(f"内置浏览器启动失败：{error}")
+            self.bridge.web_done.emit(False)
+            return
+        try:
+            for line in process.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind = event.get("event")
+                if kind == "item":
+                    name = event.get("name")
+                    if event.get("ok"):
+                        self.bridge.web_progress.emit(f"内置浏览器：「{name}」战绩已刷新")
+                    else:
+                        self.bridge.web_progress.emit(
+                            f"内置浏览器：「{name}」{event.get('reason') or '没有刷新出来'}")
+                elif kind == "error":
+                    self.bridge.web_progress.emit(f"内置浏览器：{event.get('message')}")
+        finally:
+            process.wait()
+            self.bridge.web_done.emit(process.returncode == 0)
+
+    def _on_web_progress(self, message):
+        self._set_status(message)
+
+    def _on_web_done(self, ok):
+        self.refreshing = False
+        self._update_buttons()
+        if ok:
+            self._set_status("内置浏览器刷新完成，正在重新查询失败项…")
+            self._retry_failed()
+        else:
+            self._set_status("内置浏览器没有正常跑完，可稍后再点“重试失败项”", error=True)
 
     def _requery_selected(self):
         self._run_selected(force=True)
@@ -2331,4 +2419,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--web-refresh" in sys.argv:
+        # 子进程模式：只跑内置浏览器，不起主界面
+        import web_refresh
+        sys.exit(web_refresh.main(sys.argv))
     main()
