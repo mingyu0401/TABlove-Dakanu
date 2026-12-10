@@ -62,5 +62,38 @@ class EditingGuardTest(unittest.TestCase):
         self.assertNotIn("self.busy", body.split("editor = self._table_editor()")[0])
 
 
+class RecheckGuardTest(unittest.TestCase):
+    """缓存超过 3 天要进重查列表；重查失败不能拿空白数据盖掉旧数据。"""
+
+    def test_stale_cache_enters_recheck_list(self):
+        body = APP_SOURCE.split("def _needs_recheck(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("row.get(\"error\")", body)
+        self.assertIn("dakanu_api.cache_is_stale", body)
+
+    def test_retry_uses_browser_for_stale_rows(self):
+        body = APP_SOURCE.split("def _retry_failed(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("_needs_recheck", body)
+        self.assertIn("_start_web_refresh", body)
+
+    def test_auto_retry_after_run_uses_browser(self):
+        body = APP_SOURCE.split("def _finish_run(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("_needs_recheck", body)
+        self.assertIn("use_browser=True", body)
+
+    def test_failed_recheck_keeps_old_data(self):
+        body = APP_SOURCE.split("def _on_row(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("self.keep_rows", body)
+        self.assertIn("_keep_old_row", body)
+
+    def test_recheck_queues_record_old_row(self):
+        body = APP_SOURCE.split("def _enqueue_recheck(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("self.keep_rows[index]", body)
+
+    def test_keep_old_row_clears_error(self):
+        body = APP_SOURCE.split("def _keep_old_row(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('row["error"] = None', body)
+        self.assertIn("row[\"warning\"]", body)
+
+
 if __name__ == "__main__":
     unittest.main()

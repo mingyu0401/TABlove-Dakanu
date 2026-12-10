@@ -273,6 +273,15 @@ class CacheTextTest(unittest.TestCase):
         self.assertIsNone(dakanu_api.cache_detail_text(None))
         self.assertEqual(dakanu_api.cache_status_text(None), "缓存")
 
+    def test_stale_after_three_days(self):
+        now = time.time() * 1000
+        self.assertFalse(dakanu_api.cache_is_stale(now))
+        self.assertFalse(dakanu_api.cache_is_stale(now - 2 * 24 * 3600 * 1000))
+        self.assertTrue(dakanu_api.cache_is_stale(now - 4 * 24 * 3600 * 1000))
+        # 没有时间戳时不算过期，避免把查不到缓存时间的行无脑重查一遍
+        self.assertFalse(dakanu_api.cache_is_stale(None))
+        self.assertIsNone(dakanu_api.cache_age_seconds(None))
+
 
 class PrivacyLabelTest(unittest.TestCase):
     def test_values(self):

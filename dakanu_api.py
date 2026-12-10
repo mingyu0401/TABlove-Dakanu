@@ -43,6 +43,8 @@ POLL_TIMEOUT = 90.0  # 网页端等待上限就是 90 秒，短了会在服务�
 REFRESH_TIMEOUT = 20  # 触发刷新这一个请求单独放宽，它比普通读取慢得多
 RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 RANKED_MODE = "RoomMode_RANK_BOMB"  # 网站「排位」页签对应的模式
+# 服务器缓存超过 3 天就当作过期：数据太旧，列进重查列表
+STALE_CACHE_SECONDS = 3 * 24 * 3600
 
 # (起始段位, 结束段位, 名称, 小段位)，与网站段位表一致
 TIERS = [
@@ -301,6 +303,20 @@ def cache_age_text(fetched_at):
 def cache_status_text(fetched_at):
     age = cache_age_text(fetched_at)
     return f"缓存 {age}" if age and age != "刚刚" else "缓存"
+
+
+def cache_age_seconds(fetched_at):
+    """缓存距今多少秒；没有时间戳时返回 None。"""
+    fetched_at = _cache_ms(fetched_at)
+    if fetched_at is None:
+        return None
+    return max(0.0, time.time() - fetched_at / 1000)
+
+
+def cache_is_stale(fetched_at, seconds=STALE_CACHE_SECONDS):
+    """服务器缓存是否已经超过期限（默认 3 天），过期就该重新查一遍。"""
+    age = cache_age_seconds(fetched_at)
+    return age is not None and age > seconds
 
 
 def cache_detail_text(fetched_at):
