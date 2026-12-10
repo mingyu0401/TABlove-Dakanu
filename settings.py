@@ -46,7 +46,7 @@ def _clean_usage(value):
 
 
 def _clean_layout(value):
-    """界面布局：窗口几何和两条分隔条的位置，只接受整数列表。"""
+    """界面布局：窗口几何、分隔条位置、列宽和主页勾选状态。"""
     if not isinstance(value, dict):
         return {}
     layout = {}
@@ -61,6 +61,16 @@ def _clean_layout(value):
         if isinstance(sizes, list) and len(sizes) == 2:
             if all(isinstance(item, int) and item >= 0 for item in sizes):
                 layout[key] = sizes
+    columns = value.get("columns")
+    if isinstance(columns, list) and columns:
+        if all(isinstance(item, int) and item > 0 for item in columns):
+            layout["columns"] = columns
+    checks = value.get("checks")
+    if isinstance(checks, dict):
+        clean = {key: item for key, item in checks.items()
+                 if isinstance(key, str) and isinstance(item, bool)}
+        if clean:
+            layout["checks"] = clean
     return layout
 
 

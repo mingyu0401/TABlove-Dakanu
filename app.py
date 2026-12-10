@@ -378,6 +378,14 @@ class MainWindow(QMainWindow):
         self.stat_timer.setInterval(90)
         self.stat_timer.timeout.connect(self._stat_tick)
 
+        # 界面状态的持久化：勾选和列宽一变就防抖存盘，退出时再整体存一次
+        self._layout_ready = False
+        self._fitting = False
+        self._layout_save_timer = QTimer(self)
+        self._layout_save_timer.setSingleShot(True)
+        self._layout_save_timer.setInterval(500)
+        self._layout_save_timer.timeout.connect(self._flush_layout_save)
+
         self._build()
         self.apply_theme()
         self._reset_slots(10)
@@ -385,6 +393,10 @@ class MainWindow(QMainWindow):
         self._update_buttons()
         self._fit_to_screen()
         self._apply_saved_layout(config.get("layout") or {})
+        for _key, box in self._persist_checks():
+            box.toggled.connect(self._schedule_layout_save)
+        self.table.horizontalHeader().sectionResized.connect(self._on_section_resized)
+        self._layout_ready = True
         self._setup_tray()
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
@@ -789,7 +801,7 @@ class MainWindow(QMainWindow):
                   screen.y() + (screen.height() - height) // 2)
 
     def _apply_saved_layout(self, layout):
-        """恢复上次退出时的窗口大小、位置和两条分隔条。"""
+        """恢复上次退出时的窗口大小、位置、分隔条、列宽和勾选状态。"""
         geometry = layout.get("window")
         if geometry:
             x, y, width, height = geometry
@@ -811,8 +823,26 @@ class MainWindow(QMainWindow):
         analysis = layout.get("analysis")
         if analysis and hasattr(self, "analysis_split"):
             self.analysis_split.setSizes(analysis)
+        columns = layout.get("columns")
+        if (columns and hasattr(self, "table")
+                and len(columns) == self.table.columnCount()):
+            header = self.table.horizontalHeader()
+            for col, width in enumerate(columns):
+                if width >= header.minimumSectionSize():
+                    self.table.setColumnWidth(col, width)
+        checks = layout.get("checks")
+        if isinstance(checks, dict):
+            for key, box in self._persist_checks():
+                if isinstance(checks.get(key), bool):
+                    box.setChecked(checks[key])
         if layout.get("maximized"):
             self.showMaximized()
+
+    def _persist_checks(self):
+        """主页上需要记住勾选状态的复选框：(配置键, 控件)。"""
+        pairs = (("auto_parse", "auto_parse_box"), ("llm", "llm_box"))
+        return [(key, getattr(self, attr)) for key, attr in pairs
+                if hasattr(self, attr)]
 
     def _current_layout(self):
         layout = {"maximized": self.isMaximized()}
@@ -825,7 +855,33 @@ class MainWindow(QMainWindow):
             layout["main"] = self.main_split.sizes()
         if hasattr(self, "analysis_split"):
             layout["analysis"] = self.analysis_split.sizes()
+        if hasattr(self, "table") and self.table.columnCount():
+            # 最大化时列宽是按比例铺开的，存窗口化下的基准宽度
+            widths = self._windowed_widths or [
+                self.table.columnWidth(col) for col in range(self.table.columnCount())]
+            layout["columns"] = [int(width) for width in widths]
+        layout["checks"] = {key: box.isChecked() for key, box in self._persist_checks()}
         return layout
+
+    def _schedule_layout_save(self, *_args):
+        """勾选或列宽变了：稍等一下再存，避免拖动时频繁写盘。"""
+        if not getattr(self, "_layout_ready", False):
+            return
+        self._layout_save_timer.start()
+
+    def _flush_layout_save(self):
+        if getattr(self, "_layout_ready", False):
+            self._save_layout()
+
+    def _on_section_resized(self, index, old_size, new_size):
+        """手动拖动列宽后记下来；最大化时把比例变化同步回窗口化基准。"""
+        if getattr(self, "_fitting", False) or not old_size or not new_size:
+            return
+        widths = getattr(self, "_windowed_widths", None)
+        if widths and 0 <= index < len(widths):
+            floor = self.table.horizontalHeader().minimumSectionSize()
+            widths[index] = max(floor, int(widths[index] * new_size / old_size))
+        self._schedule_layout_save()
 
     def _save_layout(self):
         config = settings.load()
@@ -860,24 +916,28 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "table") or self.table.columnCount() == 0:
             return
         header = self.table.horizontalHeader()
-        if self.isMaximized() or self.isFullScreen():
-            if self._windowed_widths is None:
-                self._windowed_widths = [
-                    self.table.columnWidth(col) for col in range(self.table.columnCount())]
-            widths = self._windowed_widths
-            total = sum(widths)
-            viewport = self.table.viewport().width()
-            if total <= 0 or viewport <= total:
-                return
-            extra = viewport - total
-            scaled = [width + int(extra * width / total) for width in widths]
-            scaled[-1] += viewport - sum(scaled)
-            for col, width in enumerate(scaled):
-                header.resizeSection(col, width)
-        elif self._windowed_widths is not None:
-            for col, width in enumerate(self._windowed_widths):
-                header.resizeSection(col, width)
-            self._windowed_widths = None
+        self._fitting = True  # 程序自己改列宽，不要当成手动拖动
+        try:
+            if self.isMaximized() or self.isFullScreen():
+                if self._windowed_widths is None:
+                    self._windowed_widths = [
+                        self.table.columnWidth(col) for col in range(self.table.columnCount())]
+                widths = self._windowed_widths
+                total = sum(widths)
+                viewport = self.table.viewport().width()
+                if total <= 0 or viewport <= total:
+                    return
+                extra = viewport - total
+                scaled = [width + int(extra * width / total) for width in widths]
+                scaled[-1] += viewport - sum(scaled)
+                for col, width in enumerate(scaled):
+                    header.resizeSection(col, width)
+            elif self._windowed_widths is not None:
+                for col, width in enumerate(self._windowed_widths):
+                    header.resizeSection(col, width)
+                self._windowed_widths = None
+        finally:
+            self._fitting = False
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

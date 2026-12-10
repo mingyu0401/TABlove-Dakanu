@@ -559,6 +559,13 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(loaded["layout"], layout)
         self.assertEqual(loaded["model"], "m2")
 
+    def test_columns_and_checks_round_trip(self):
+        layout = {"columns": [34, 100, 84], "checks": {"auto_parse": True, "llm": False}}
+        settings.save({"layout": layout})
+        self.assertEqual(settings.load()["layout"], layout)
+        settings.save({"layout": {"columns": [0, "宽"], "checks": {"llm": "yes", 1: True}}})
+        self.assertEqual(settings.load()["layout"], {})
+
     def test_usage_accumulates_and_resets_on_new_day(self):
         with mock.patch.object(settings, "today", return_value="2026-11-27"):
             settings.record_usage(1000, 200)

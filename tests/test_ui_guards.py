@@ -95,5 +95,28 @@ class RecheckGuardTest(unittest.TestCase):
         self.assertIn("row[\"warning\"]", body)
 
 
+class PersistGuardTest(unittest.TestCase):
+    """主页的勾选状态和列宽要跨重启保留。"""
+
+    def test_layout_records_columns_and_checks(self):
+        body = APP_SOURCE.split("def _current_layout(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('layout["columns"]', body)
+        self.assertIn('layout["checks"]', body)
+
+    def test_layout_restores_columns_and_checks(self):
+        body = APP_SOURCE.split("def _apply_saved_layout(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('layout.get("columns")', body)
+        self.assertIn('layout.get("checks")', body)
+
+    def test_checks_are_saved_on_change(self):
+        self.assertIn("box.toggled.connect(self._schedule_layout_save)", APP_SOURCE)
+        self.assertIn("sectionResized.connect(self._on_section_resized)", APP_SOURCE)
+
+    def test_programmatic_resize_is_not_treated_as_drag(self):
+        body = APP_SOURCE.split("def _fit_columns(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("self._fitting = True", body)
+        self.assertIn("self._fitting = False", body)
+
+
 if __name__ == "__main__":
     unittest.main()
