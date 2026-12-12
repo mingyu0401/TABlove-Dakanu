@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
     QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizeGrip, QSizePolicy,
-    QSplitter, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSplitter, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 import backdrop
@@ -62,10 +63,15 @@ COLUMNS = [
 NAME_COL = 1
 UID_COL = 2
 LEVEL_COL = 3
+RANK_COL = 4
 DAMAGE_COL = 7
 PRIVACY_COL = 8
+BEST_COL = 9
+SEASON_COL = 10
 WINRATE_COL = 13
 STATUS_COL = 14
+# 段位文字按段位高低上色，这三列取 row 里的对应字段
+TIER_KEYS = {RANK_COL: "current_rank", BEST_COL: "best", SEASON_COL: "season_best"}
 RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
 ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬", "I")
@@ -224,6 +230,41 @@ class _Table(QTableWidget):
             event.accept()
             return
         super().wheelEvent(event)
+
+
+def _team_legend(tooltip):
+    """表格标题旁的图例：两枚色块 + 文字，颜色和行首色条一致。"""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    for position, (name, text) in enumerate((("legendTop", "上方队伍"),
+                                              ("legendBottom", "下方队伍"))):
+        if position:
+            row.addSpacing(4)
+        swatch = QLabel()
+        swatch.setObjectName(name)
+        swatch.setFixedSize(4, 12)
+        label = QLabel(text)
+        label.setObjectName("legend")
+        label.setToolTip(tooltip)
+        row.addWidget(swatch)
+        row.addWidget(label)
+    return row
+
+
+class _TeamBarDelegate(QStyledItemDelegate):
+    """在行首画一条队伍色条：1-5 行蓝，6-10 行红，不用靠底色也能分清上下两队。"""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._window = window
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        pal = self._window.p
+        color = QColor(pal["team_top_bar"] if index.row() < 5 else pal["team_bottom_bar"])
+        painter.fillRect(QRect(option.rect.left() + 1, option.rect.top() + 5,
+                               3, option.rect.height() - 10), color)
 
 
 class _RootWidget(QWidget):
@@ -437,6 +478,16 @@ class MainWindow(QMainWindow):
     def _window_button(self, glyph, tip, callback, kind="win"):
         return _WindowButton(glyph, tip, callback, self.p, kind)
 
+    @staticmethod
+    def _divider():
+        """工具栏里的竖向分隔线。"""
+        line = QFrame()
+        line.setObjectName("toolbarDivider")
+        line.setFrameShape(QFrame.Shape.VLine)
+        line.setFixedWidth(1)
+        line.setFixedHeight(22)
+        return line
+
     def _build(self):
         root = _RootWidget(self)
         self.root = root
@@ -450,14 +501,21 @@ class MainWindow(QMainWindow):
         header = QHBoxLayout(self.header)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(14)
+        badge = QFrame()
+        badge.setObjectName("iconBadge")
+        badge.setFixedSize(52, 52)
+        badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        badge_layout = QHBoxLayout(badge)
+        badge_layout.setContentsMargins(0, 0, 0, 0)
         icon = QLabel()
         pixmap = QIcon(resource_path("DakanuQuery.ico")).pixmap(96, 96)
         if not pixmap.isNull():
-            icon.setPixmap(pixmap.scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio,
+            icon.setPixmap(pixmap.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation))
         icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        badge_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignCenter)
         titles = QVBoxLayout()
-        titles.setSpacing(2)
+        titles.setSpacing(3)
         title = QLabel(APP_NAME)
         title.setObjectName("title")
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -466,7 +524,7 @@ class MainWindow(QMainWindow):
         desc.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         titles.addWidget(title)
         titles.addWidget(desc)
-        header.addWidget(icon)
+        header.addWidget(badge)
         header.addLayout(titles)
 
         # 内置浏览器入口放在标题右侧，属于「看数据」而不是「查数据」
@@ -503,7 +561,7 @@ class MainWindow(QMainWindow):
             header.addWidget(button)
         header.addWidget(self.llm_box)
         header.addWidget(self.start_btn)
-        header.addSpacing(6)
+        header.addWidget(self._divider())
         header.addWidget(self.theme_switch)
         # 设置放在右上角，和窗口按钮一组
         self.settings_btn = self._button("", "icon")
@@ -604,7 +662,7 @@ class MainWindow(QMainWindow):
         card.setMinimumWidth(180)
         card.setMaximumWidth(460)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(10)
         title = QLabel("查询历史")
         title.setObjectName("section")
@@ -634,19 +692,24 @@ class MainWindow(QMainWindow):
         card.setObjectName("card")
         card.setMinimumHeight(220)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
         head = QHBoxLayout()
+        head.setSpacing(10)
         title = QLabel("对战名单")
         title.setObjectName("section")
-        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · Ctrl 多选 · 上下两队底色不同 · 拖动列分隔线调整列宽")
+        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · Ctrl 多选 · 拖动列分隔线调整列宽")
         hint.setObjectName("hint")
         head.addWidget(title)
+        head.addLayout(_team_legend(
+            "行首色条标出队伍：1-5 行是上方队伍，6-10 行是下方队伍"))
         head.addStretch(1)
         head.addWidget(hint)
         layout.addLayout(head)
 
         self.table = _Table(0, len(COLUMNS))
+        # 色条只画在行首那一列，其余列保持默认绘制
+        self.table.setItemDelegateForColumn(0, _TeamBarDelegate(self))
         self.table.setHorizontalHeader(_HeaderView(self.table))
         self.table.setHorizontalHeaderLabels([column[0] for column in COLUMNS])
         self.table.setShowGrid(False)
@@ -699,8 +762,8 @@ class MainWindow(QMainWindow):
         card = QFrame()
         card.setObjectName("card")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(14, 10, 14, 12)
-        layout.setSpacing(6)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
 
         split = QSplitter(Qt.Orientation.Horizontal, card)
         split.setObjectName("analysisSplit")
@@ -780,9 +843,9 @@ class MainWindow(QMainWindow):
     def _footer(self):
         footer = QFrame()
         footer.setObjectName("footer")
-        footer.setFixedHeight(38)
+        footer.setFixedHeight(40)
         layout = QHBoxLayout(footer)
-        layout.setContentsMargins(14, 0, 14, 0)
+        layout.setContentsMargins(16, 0, 12, 0)
         layout.setSpacing(8)
         self.dot = QLabel()
         self.dot.setFixedSize(8, 8)
@@ -1117,6 +1180,8 @@ class MainWindow(QMainWindow):
             return self.p["danger"]
         if col == STATUS_COL:
             return self._status_color(status)
+        if col in TIER_KEYS:
+            return theme.tier_color(self.p, row.get(TIER_KEYS[col]) or "")
         return self.p["text"]
 
     def _set_cell(self, index, col, text):
@@ -2685,6 +2750,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 10))
+    storage.migrate()  # 首次运行把旧目录里的数据搬到「文档」
     config = settings.load()
     theme.apply(app, theme.palette(config["theme_mode"], config["accent"]))
     app.setWindowIcon(QIcon(resource_path("DakanuQuery.ico")))

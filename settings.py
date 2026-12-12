@@ -6,8 +6,9 @@ import time
 from pathlib import Path
 
 import sounds
+import storage
 
-APP_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "DakanuQuery"
+APP_DIR = storage.data_folder()
 PATH = APP_DIR / "settings.json"
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"

@@ -639,15 +639,44 @@ class LlmModelsTest(unittest.TestCase):
 
 
 class StorageTest(unittest.TestCase):
-    def test_frozen_uses_exe_folder(self):
+    def test_data_lives_in_documents_not_program_folder(self):
+        """数据在「文档」下的文件夹里，打包产物不带个人信息。"""
         with tempfile.TemporaryDirectory() as tmp:
-            fake_exe = Path(tmp) / "DakanuQuery.exe"
-            fake_exe.write_bytes(b"")
-            with mock.patch.object(sys, "frozen", True, create=True), \
-                    mock.patch.object(sys, "executable", str(fake_exe)):
+            documents = Path(tmp) / "Documents"
+            documents.mkdir()
+            with mock.patch.object(storage, "_documents", return_value=documents):
                 folder = storage.data_folder()
-            self.assertEqual(folder.resolve(), (Path(tmp) / storage.FOLDER_NAME).resolve())
+            self.assertEqual(folder.resolve(), (documents / storage.FOLDER_NAME).resolve())
             self.assertTrue(folder.is_dir())
+
+    def test_legacy_folders_include_program_dir_and_appdata(self):
+        folders = storage.legacy_folders()
+        self.assertTrue(any(folder.name == "DakanuQuery_data" for folder in folders))
+        self.assertTrue(any(folder.name == "DakanuQuery" for folder in folders))
+
+    def test_migrate_copies_old_files_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            documents = root / "Documents"
+            documents.mkdir()
+            legacy = root / "DakanuQuery_data"
+            legacy.mkdir()
+            (legacy / "history.json").write_text("[]", encoding="utf-8")
+            (legacy / "background.png").write_bytes(b"png")
+            (legacy / "cache.json").write_text("{}", encoding="utf-8")
+            with mock.patch.object(storage, "_documents", return_value=documents), \
+                    mock.patch.object(storage, "legacy_folders", return_value=[legacy]):
+                target = storage.data_folder()
+                storage.migrate()
+                self.assertTrue((target / "history.json").exists())
+                self.assertTrue((target / "cache.json").exists())
+                self.assertTrue((target / "background.png").exists())
+                # 目标已存在时不会被覆盖
+                (target / "history.json").write_text("[\"new\"]", encoding="utf-8")
+                (legacy / "history.json").write_text("[\"old\"]", encoding="utf-8")
+                storage.migrate()
+                self.assertEqual((target / "history.json").read_text(encoding="utf-8"),
+                                 "[\"new\"]")
 
 
 class HistoryStorageTest(unittest.TestCase):

@@ -12,6 +12,13 @@ from PySide6.QtGui import (
 MODES = ("system", "light", "dark")
 DEFAULT_MODE = "system"
 
+# 段位文字的颜色分组：低段位退后，越往上越显眼
+TIER_GROUPS = (
+    ("至纯", "low"), ("分子", "low"), ("原子", "low"),
+    ("质子", "mid"), ("中子", "mid"), ("电子", "mid"),
+    ("夸克", "high"), ("超弦", "apex"), ("奇点", "peak"),
+)
+
 ACCENTS = [
     {"key": "cyan", "name": "青", "base": "#4CC2FF", "ink": "#04222F"},
     {"key": "violet", "name": "紫", "base": "#A78BFA", "ink": "#1B1230"},
@@ -54,29 +61,31 @@ def palette(mode, accent_key):
     base = chosen["base"]
     if mode == "dark":
         values = {
-            "bg_top": "#242424", "bg_bottom": "#1B1B1B",
-            "card": "#2B2B2B", "card_border": "#383838", "sidebar_bg": "#202020",
-            "text": "#E6E6E6", "text_dim": "#8E8E8E", "title": "#FFFFFF",
-            "status_text": "#C6C6C6", "checkbox_text": "#C6C6C6",
-            "input_bg": "#323232", "input_border": "#4A4A4A",
-            "button_bg": "#323232", "button_hover": "#3C3C3C",
-            "button_pressed": "#484848", "button_border": "#424242",
-            "disabled_text": "#6E6E6E", "disabled_bg": "#2A2A2A",
-            "ghost_hover": "#313131",
-            "danger": "#FF99A4", "success": "#6CCB5F", "warn": "#FFD56B",
-            "list_bg": "#232323", "list_hover": "#313131",
-            "table_bg": "#232323", "table_alt": "#272727",
-            "header_bg": "#2B2B2B", "header_border": "#3A3A3A", "header_text": "#C6C6C6",
-            "preview_bg": "#1F1F1F", "scroll": "#565656", "scroll_hover": "#6E6E6E",
-            "dialog_bg": "#242424", "msg_bg": "#2B2B2B",
-            "tooltip_bg": "#333333", "tooltip_text": "#FFFFFF", "tooltip_border": "#424242",
-            "menu_bg": "#2B2B2B", "menu_border": "#424242", "nav_hover": "#303030",
-            "link": base, "segment_bg": "#2E2E2E",
-            "segment_indicator": _mix("#2E2E2E", base, 0.35),
-            "nav_selected": _mix("#232323", base, 0.20), "nav_selected_text": "#FFFFFF",
-            "selected": _mix("#232323", base, 0.22), "selected_text": "#FFFFFF",
-            "accent_disabled_bg": _mix("#2A2A2A", base, 0.16),
+            "bg_top": "#1E2024", "bg_bottom": "#16171A",
+            "card": "#25272C", "card_border": "#34373E", "sidebar_bg": "#1B1D21",
+            "text": "#E9EBEF", "text_dim": "#969BA6", "title": "#FFFFFF",
+            "status_text": "#C8CCD4", "checkbox_text": "#C8CCD4",
+            "input_bg": "#2B2E34", "input_border": "#42464F",
+            "button_bg": "#2C2F35", "button_hover": "#383C44",
+            "button_pressed": "#434852", "button_border": "#3D4149",
+            "disabled_text": "#6B7079", "disabled_bg": "#26282D",
+            "ghost_hover": "#2E3138",
+            "danger": "#FF8A99", "success": "#6CCB5F", "warn": "#FFD56B",
+            "list_bg": "#1F2126", "list_hover": "#2E3138",
+            "table_bg": "#1F2126", "table_alt": "#232629",
+            "header_bg": "#25272C", "header_border": "#353942", "header_text": "#B9BEC8",
+            "preview_bg": "#1C1E22", "scroll": "#4E535C", "scroll_hover": "#666C77",
+            "dialog_bg": "#1F2126", "msg_bg": "#25272C",
+            "tooltip_bg": "#2E3138", "tooltip_text": "#FFFFFF", "tooltip_border": "#42464F",
+            "menu_bg": "#25272C", "menu_border": "#42464F", "nav_hover": "#2B2E35",
+            "link": base, "segment_bg": "#2A2D33",
+            "segment_indicator": _mix("#2A2D33", base, 0.35),
+            "nav_selected": _mix("#1F2126", base, 0.22), "nav_selected_text": "#FFFFFF",
+            "selected": _mix("#1F2126", base, 0.24), "selected_text": "#FFFFFF",
+            "accent_disabled_bg": _mix("#26282D", base, 0.16),
             "accent_disabled_text": "#6E7B82",
+            "tier": {"low": "#8B909B", "mid": "#E9EBEF", "high": "#7CC4FF",
+                     "apex": "#B79CFF", "peak": "#F5C451"},
             "flash": ["#3b2f6b", "#2c3f8f", "#1f6f6a", "#5c6420",
                       "#8a4322", "#7a2450", "#4d247a"],
         }
@@ -84,29 +93,31 @@ def palette(mode, accent_key):
         values["accent_pressed"] = QColor(base).darker(112).name()
     else:
         values = {
-            "bg_top": "#F7F7F7", "bg_bottom": "#EFEFEF",
-            "card": "#FFFFFF", "card_border": "#E2E2E2", "sidebar_bg": "#F1F1F1",
-            "text": "#1C1C1C", "text_dim": "#6B6B6B", "title": "#111111",
-            "status_text": "#5A5A5A", "checkbox_text": "#3A3A3A",
-            "input_bg": "#FFFFFF", "input_border": "#D6D6D6",
-            "button_bg": "#FFFFFF", "button_hover": "#F1F1F1",
-            "button_pressed": "#E6E6E6", "button_border": "#D6D6D6",
-            "disabled_text": "#A0A0A0", "disabled_bg": "#F2F2F2",
-            "ghost_hover": "#EDEDED",
+            "bg_top": "#F7F8FA", "bg_bottom": "#EDEFF3",
+            "card": "#FFFFFF", "card_border": "#E1E5EB", "sidebar_bg": "#F2F4F7",
+            "text": "#1F2328", "text_dim": "#6B7280", "title": "#101318",
+            "status_text": "#565C66", "checkbox_text": "#3A3F47",
+            "input_bg": "#FFFFFF", "input_border": "#D5DAE1",
+            "button_bg": "#FFFFFF", "button_hover": "#F2F5F8",
+            "button_pressed": "#E7EBF0", "button_border": "#D5DAE1",
+            "disabled_text": "#A5ABB4", "disabled_bg": "#F2F4F7",
+            "ghost_hover": "#ECEFF3",
             "danger": "#D9435A", "success": "#2E8B3D", "warn": "#B7791F",
-            "list_bg": "#FFFFFF", "list_hover": "#F2F2F2",
-            "table_bg": "#FFFFFF", "table_alt": "#FAFAFA",
-            "header_bg": "#F7F7F7", "header_border": "#E4E4E4", "header_text": "#555555",
-            "preview_bg": "#FAFAFA", "scroll": "#C6C6C6", "scroll_hover": "#A8A8A8",
-            "dialog_bg": "#F5F5F5", "msg_bg": "#FFFFFF",
-            "tooltip_bg": "#FFFFFF", "tooltip_text": "#1C1C1C", "tooltip_border": "#D6D6D6",
-            "menu_bg": "#FFFFFF", "menu_border": "#D6D6D6", "nav_hover": "#E8E8E8",
-            "link": QColor(base).darker(118).name(), "segment_bg": "#ECECEC",
-            "segment_indicator": _mix("#ECECEC", base, 0.35),
-            "nav_selected": _mix("#F1F1F1", base, 0.22), "nav_selected_text": "#111111",
-            "selected": _mix("#FFFFFF", base, 0.20), "selected_text": "#111111",
-            "accent_disabled_bg": _mix("#EDEDED", base, 0.18),
-            "accent_disabled_text": "#9A9A9A",
+            "list_bg": "#FFFFFF", "list_hover": "#F1F4F8",
+            "table_bg": "#FFFFFF", "table_alt": "#FAFBFC",
+            "header_bg": "#F6F8FA", "header_border": "#E3E7ED", "header_text": "#59606B",
+            "preview_bg": "#F8FAFC", "scroll": "#C3C9D2", "scroll_hover": "#A5ACB6",
+            "dialog_bg": "#F5F7F9", "msg_bg": "#FFFFFF",
+            "tooltip_bg": "#FFFFFF", "tooltip_text": "#1F2328", "tooltip_border": "#D5DAE1",
+            "menu_bg": "#FFFFFF", "menu_border": "#D5DAE1", "nav_hover": "#E9EDF2",
+            "link": QColor(base).darker(118).name(), "segment_bg": "#EBEEF2",
+            "segment_indicator": _mix("#EBEEF2", base, 0.35),
+            "nav_selected": _mix("#F2F4F7", base, 0.22), "nav_selected_text": "#101318",
+            "selected": _mix("#FFFFFF", base, 0.20), "selected_text": "#101318",
+            "accent_disabled_bg": _mix("#EDF0F4", base, 0.18),
+            "accent_disabled_text": "#9AA1AB",
+            "tier": {"low": "#878E9A", "mid": "#1F2328", "high": "#1A6FD6",
+                     "apex": "#6F45D8", "peak": "#A67200"},
             "flash": ["#EEE8FF", "#E2EDFF", "#DDF6EF", "#F3F6DC",
                       "#FFEBDD", "#FFE3EE", "#ECE4FF"],
         }
@@ -122,11 +133,23 @@ def palette(mode, accent_key):
         "titlebar_bg": values["bg_top"],
         "titlebar_text": values["title"],
         "titlebar_border": values["card_border"],
-        # 对战名单上下两队底色（1-5 行 / 6-10 行）
+        # 对战名单上下两队底色（1-5 行 / 6-10 行），色条用更实的一档
         "team_top": _mix(values["table_bg"], "#4C8DFF", 0.16 if mode == "dark" else 0.10),
         "team_bottom": _mix(values["table_bg"], "#FF6B57", 0.16 if mode == "dark" else 0.10),
+        "team_top_bar": "#5B9BFF" if mode == "dark" else "#2F6FE0",
+        "team_bottom_bar": "#FF7A66" if mode == "dark" else "#E04A36",
     })
     return values
+
+
+def tier_color(pal, label):
+    """段位文字的颜色：未定级和低段位用次要色，超弦、奇点单独上色。"""
+    if not label:
+        return pal["text_dim"]
+    for name, group in TIER_GROUPS:
+        if label.startswith(name):
+            return pal["tier"][group]
+    return pal["text_dim"]
 
 
 def _alpha(hex_color, opacity):
@@ -174,6 +197,8 @@ def glass(pal, on=False):
         # 两队底色跟着表底一起变透明，不然会在半透明表里透出一块实色
         "team_top": _alpha(pal["team_top"], 0.78),
         "team_bottom": _alpha(pal["team_bottom"], 0.78),
+        "team_top_bar": _alpha(pal["team_top_bar"], 0.9),
+        "team_bottom_bar": _alpha(pal["team_bottom_bar"], 0.9),
     })
     return values
 
@@ -187,32 +212,37 @@ QLabel#title { font-size: 24px; font-weight: 600; color: $title; }
 QLabel#desc { font-size: 12px; color: $text_dim; }
 QLabel#section { font-size: 13px; font-weight: 600; color: $text; }
 QLabel#hint { font-size: 12px; color: $text_dim; }
+QLabel#legend { font-size: 12px; color: $text_dim; }
+QLabel#legendTop { background: $team_top_bar; border-radius: 2px; }
+QLabel#legendBottom { background: $team_bottom_bar; border-radius: 2px; }
 QLabel#credit { font-size: 12px; color: $text_dim; }
 QLabel#footerStatus { font-size: 12px; color: $status_text; }
 QLabel#version { font-size: 12px; color: $text_dim; }
-QFrame#card, QFrame#footer { background: $card; border: 1px solid $card_border; border-radius: 10px; }
-QSplitter::handle { background: $card_border; border-radius: 3px; }
+QFrame#iconBadge { background: $card; border: 1px solid $card_border; border-radius: 13px; }
+QFrame#toolbarDivider { background: $card_border; border: 0; }
+QFrame#card, QFrame#footer { background: $card; border: 1px solid $card_border; border-radius: 12px; }
+QSplitter::handle { background: $card_border; border-radius: 2px; }
 QSplitter::handle:hover { background: $accent; }
-QSplitter#bodySplit::handle:horizontal { margin: 40px 4px; }
-QSplitter#mainSplit::handle:vertical { margin: 4px 40px; }
-QSplitter#analysisSplit::handle:horizontal { margin: 34px 3px; }
+QSplitter#bodySplit::handle:horizontal { margin: 48px 4px; }
+QSplitter#mainSplit::handle:vertical { margin: 4px 48px; }
+QSplitter#analysisSplit::handle:horizontal { margin: 40px 3px; }
 QPushButton { background: $button_bg; color: $text; border: 1px solid $button_border;
-              border-radius: 5px; padding: 0 14px; min-height: 32px; font-size: 13px; }
-QPushButton:hover { background: $button_hover; }
+              border-radius: 7px; padding: 0 14px; min-height: 32px; font-size: 13px; }
+QPushButton:hover { background: $button_hover; border-color: $input_border; }
 QPushButton:pressed { background: $button_pressed; }
 QPushButton:disabled { color: $disabled_text; background: $disabled_bg; border-color: $card_border; }
 QPushButton[kind="primary"] { background: $accent; color: $accent_ink; border: 0;
-                              font-weight: 600; padding: 0 18px; }
+                              font-weight: 600; padding: 0 20px; }
 QPushButton[kind="primary"]:hover { background: $accent_hover; }
 QPushButton[kind="primary"]:pressed { background: $accent_pressed; }
 QPushButton[kind="primary"]:disabled { background: $accent_disabled_bg;
                                        color: $accent_disabled_text; }
 QPushButton[kind="ghost"] { background: transparent; border: 0; color: $link;
                             min-height: 28px; padding: 0 8px; }
-QPushButton[kind="ghost"]:hover { background: $ghost_hover; border-radius: 5px; }
+QPushButton[kind="ghost"]:hover { background: $ghost_hover; border-radius: 6px; }
 QPushButton[kind="ghost"]:disabled { color: $disabled_text; background: transparent; }
 QPushButton[kind="chip"] { background: $ghost_hover; color: $link; border: 1px solid $button_border;
-                           border-radius: 14px; min-height: 28px; padding: 0 12px; font-size: 12px; }
+                           border-radius: 15px; min-height: 30px; padding: 0 13px; font-size: 12px; }
 QPushButton[kind="chip"]:hover { background: $button_hover; border-color: $accent; }
 QPushButton[kind="chip"]:disabled { color: $disabled_text; border-color: $card_border; }
 QPushButton[kind="symbol"] { background: $button_bg; color: $text; border: 1px solid $card_border;
@@ -229,14 +259,14 @@ QPushButton[kind="winClose"]:hover { background: #E81123; color: #FFFFFF; }
 QPushButton[kind="danger"] { color: $danger; }
 QPushButton[kind="danger"]:disabled { color: $disabled_text; }
 QPushButton[kind="icon"] { background: transparent; border: 0; padding: 0;
-                           min-height: 24px; border-radius: 6px; }
+                           min-height: 24px; border-radius: 7px; }
 QPushButton[kind="icon"]:hover { background: $ghost_hover; }
 QPushButton[kind="link"] { background: transparent; border: 0; color: $link;
                            padding: 0 4px; min-height: 24px; font-size: 12px; }
 QPushButton[kind="link"]:hover { color: $accent_hover; }
 QCheckBox { font-size: 13px; color: $checkbox_text; spacing: 8px; }
 QCheckBox:disabled { color: $disabled_text; }
-QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px;
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px;
                        background: $input_bg; border: 1px solid $input_border; }
 QCheckBox::indicator:hover { border-color: $text_dim; }
 QCheckBox::indicator:checked { background: $accent; border-color: $accent; }
@@ -248,29 +278,31 @@ QSlider::handle:horizontal:hover { background: $accent; }
 QSlider::groove:horizontal:disabled, QSlider::sub-page:horizontal:disabled { background: $card_border; }
 QSlider::handle:horizontal:disabled { border-color: $disabled_text; background: $disabled_bg; }
 QPushButton#addRow { background: transparent; border: 1px dashed $input_border; color: $text_dim;
-                     border-radius: 8px; min-height: 36px; }
+                     border-radius: 9px; min-height: 34px; }
 QPushButton#addRow:hover { background: $button_hover; border-color: $accent; color: $title; }
 QPushButton#addRow:disabled { border-color: $card_border; color: $disabled_text;
                               background: transparent; }
-QListWidget { background: $list_bg; border: 1px solid $card_border; border-radius: 8px;
-              padding: 4px; outline: none; font-size: 12px; }
-QListWidget::item { padding: 9px 8px; border-radius: 6px; color: $text_dim; }
-QListWidget::item:hover { background: $list_hover; }
-QListWidget::item:selected { background: $selected; color: $selected_text; }
+QListWidget { background: $list_bg; border: 1px solid $card_border; border-radius: 10px;
+              padding: 5px; outline: none; font-size: 12px; }
+QListWidget::item { padding: 10px 9px; border-radius: 7px; color: $text_dim;
+                    border-left: 3px solid transparent; }
+QListWidget::item:hover { background: $list_hover; color: $text; }
+QListWidget::item:selected { background: $selected; color: $selected_text;
+                             border-left: 3px solid $accent; }
 QTableWidget { background: $table_bg; alternate-background-color: $table_alt; border: 0;
-               border-radius: 8px; gridline-color: transparent;
+               border-radius: 10px; gridline-color: transparent;
                selection-background-color: $selected; selection-color: $selected_text;
                font-size: 13px; }
-QTableWidget::item { padding: 0 6px; }
+QTableWidget::item { padding: 0 8px; }
 QTableWidget::item:selected { background: $selected; color: $selected_text; }
-QHeaderView::section { background: $header_bg; color: $header_text; padding: 7px 6px;
+QHeaderView::section { background: $header_bg; color: $header_text; padding: 9px 6px;
                        border: 0; border-right: 1px solid $header_border;
                        border-bottom: 1px solid $header_border;
                        font-size: 12px; font-weight: 600; }
-QHeaderView::section:hover { background: $button_hover; }
+QHeaderView::section:hover { background: $button_hover; color: $title; }
 QTableCornerButton::section { background: $header_bg; border: 0; }
-QPlainTextEdit { background: $preview_bg; border: 1px solid $card_border; border-radius: 8px;
-                 color: $text_dim; padding: 8px 10px; font-size: 12px;
+QPlainTextEdit { background: $preview_bg; border: 1px solid $card_border; border-radius: 10px;
+                 color: $text_dim; padding: 9px 12px; font-size: 12px;
                  selection-background-color: $selected; }
 QLineEdit { background: $input_bg; color: $title; border: 1px solid $accent;
             border-radius: 4px; padding: 0 4px; selection-background-color: $selected; }

@@ -1,7 +1,6 @@
-"""查询历史，保存在程序目录的 DakanuQuery_data\\history.json。"""
+"""查询历史，保存在「文档」下 KLBQ赛前分析 文件夹的 history.json。"""
 import json
 import os
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -19,17 +18,17 @@ def _file():
 
 
 def _migrate_legacy(target):
-    """首次使用新目录时，把原来 %APPDATA% 里的历史搬过来。"""
+    """首次使用新目录时，把旧位置（程序目录 / %APPDATA%）里的历史搬过来。"""
+    if target.exists():
+        return
+    storage.migrate()
+    if target.exists():
+        return
     try:
-        if not LEGACY.exists() or LEGACY.resolve() == target.resolve():
+        if not LEGACY.exists():
             return
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(LEGACY, target)
+        target.write_bytes(LEGACY.read_bytes())
     except OSError:
-        try:
-            target.unlink()
-        except OSError:
-            pass
         return
     try:
         LEGACY.unlink()
