@@ -1,4 +1,4 @@
-<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/e9d63819-4f45-4b67-aca7-671230562416" /># Dakanu 战绩查询
+# Dakanu 战绩查询
 
 从《卡拉彼丘》对战结算截图识别玩家名，查询 dakanu.com 上的等级、KD、回合伤害、场次、胜率、隐私保护、最高段位等数据。
 效果如图
