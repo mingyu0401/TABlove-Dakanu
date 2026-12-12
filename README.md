@@ -2,7 +2,8 @@
 
 从《卡拉彼丘》对战结算截图识别玩家名，查询 dakanu.cn 上的等级、KD、回合伤害、场次、胜率、隐私保护、最高段位等数据。
 效果如图
-<img width="2560" height="1440" alt="image" src="https://github.com/user-attachments/assets/a5937199-ac15-450e-84c0-af7b8514bf71" />
+<img width="2559" height="1439" alt="image" src="https://github.com/user-attachments/assets/548b1706-dfff-454d-8467-7a8c85334fe4" />
+
 
 
 ## 使用
