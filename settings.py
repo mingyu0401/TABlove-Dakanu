@@ -14,6 +14,8 @@ DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MODEL = "auto/glm-5.3-flash"
 DEFAULT_THEME_MODE = "system"
 DEFAULT_ACCENT = "cyan"
+DEFAULT_BACKGROUND_BLUR = 20  # 主页背景模糊度，百分比
+DEFAULT_BACKGROUND_DIM = 20  # 主页背景加暗程度，百分比
 REASONING_LEVELS = ("default", "low", "medium", "high")
 REASONING_LABELS = {"default": "默认（不额外设置）", "low": "低", "medium": "中", "high": "高"}
 USAGE_LOCK = threading.Lock()
@@ -84,10 +86,19 @@ def defaults():
         "success_sound": sounds.DEFAULT,
         "theme_mode": DEFAULT_THEME_MODE,
         "accent": DEFAULT_ACCENT,
+        "background_blur": DEFAULT_BACKGROUND_BLUR,
+        "background_dim": DEFAULT_BACKGROUND_DIM,
         "ocr_fixes": {},
         "layout": {},
         "llm_usage": {},
     }
+
+
+def _percent(value, default):
+    """0-100 的整数百分比，其它取值退回默认值。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(0, min(100, int(value)))
 
 
 def load():
@@ -112,6 +123,10 @@ def load():
         data["theme_mode"] = stored["theme_mode"]
     if isinstance(stored.get("accent"), str) and stored["accent"]:
         data["accent"] = stored["accent"]
+    data["background_blur"] = _percent(
+        stored.get("background_blur"), DEFAULT_BACKGROUND_BLUR)
+    data["background_dim"] = _percent(
+        stored.get("background_dim"), DEFAULT_BACKGROUND_DIM)
     data["ocr_fixes"] = _clean_ocr_fixes(stored.get("ocr_fixes"))
     data["layout"] = _clean_layout(stored.get("layout"))
     data["llm_usage"] = _clean_usage(stored.get("llm_usage"))
@@ -138,6 +153,8 @@ def save(config):
         "success_sound": sounds.normalize(str(config.get("success_sound", sounds.DEFAULT))),
         "theme_mode": str(config.get("theme_mode", DEFAULT_THEME_MODE)),
         "accent": str(config.get("accent", DEFAULT_ACCENT)),
+        "background_blur": _percent(config.get("background_blur"), DEFAULT_BACKGROUND_BLUR),
+        "background_dim": _percent(config.get("background_dim"), DEFAULT_BACKGROUND_DIM),
         "ocr_fixes": _clean_ocr_fixes(config.get("ocr_fixes")),
         "layout": _clean_layout(layout),
         "llm_usage": _clean_usage(usage),

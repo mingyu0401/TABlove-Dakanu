@@ -525,14 +525,28 @@ class SettingsTest(unittest.TestCase):
                        "model": " m ", "minimize_to_tray": True,
                        "reasoning": "medium",
                        "success_sound": "tada",
-                       "theme_mode": "light", "accent": "pink"})
+                       "theme_mode": "light", "accent": "pink",
+                       "background_blur": 35, "background_dim": 60})
         self.assertEqual(settings.load(), {
             "base_url": "http://127.0.0.1:1/v1", "api_key": "k",
             "model": "m", "minimize_to_tray": True, "reasoning": "medium",
             "success_sound": "tada",
             "theme_mode": "light", "accent": "pink", "ocr_fixes": {},
+            "background_blur": 35, "background_dim": 60,
             "layout": {}, "llm_usage": {},
         })
+
+    def test_background_defaults_to_20_20(self):
+        self.assertEqual(settings.load()["background_blur"], 20)
+        self.assertEqual(settings.load()["background_dim"], 20)
+
+    def test_background_percent_is_clamped(self):
+        # 越界的数字夹到 0-100，类型不对的退回默认 20
+        for bad, expected in ((-10, 0), (250, 100), ("20", 20), (None, 20), (True, 20)):
+            settings.save({"background_blur": bad, "background_dim": bad})
+            loaded = settings.load()
+            self.assertEqual(loaded["background_blur"], expected, bad)
+            self.assertEqual(loaded["background_dim"], expected, bad)
 
     def test_reasoning_validated(self):
         settings.save({"reasoning": "high"})

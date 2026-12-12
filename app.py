@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QSplitter, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+import backdrop
 import cursor_theme
 import dakanu_api
 import history
@@ -236,6 +237,18 @@ class _RootWidget(QWidget):
         self._window = window
         self.setObjectName("root")
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._backdrop = None  # (模糊度, 加暗程度)，由主窗口设置
+
+    def set_backdrop(self, blur, dim):
+        """设置背景图的模糊度和加暗程度；None 表示不画背景图。"""
+        self._backdrop = None if blur is None else (blur, dim)
+        self.update()
+
+    def paintEvent(self, event):
+        if self._backdrop is not None:
+            backdrop.paint(self, *self._backdrop)
+        super().paintEvent(event)
 
     def _edges_at(self, pos):
         if self._window.isMaximized():
@@ -350,6 +363,8 @@ class MainWindow(QMainWindow):
         self.success_sound = config["success_sound"]
         self.theme_mode = config["theme_mode"]
         self.accent = config["accent"]
+        self.background_blur = config["background_blur"]
+        self.background_dim = config["background_dim"]
         self.p = theme.palette(self.theme_mode, self.accent)
         self._quitting = False
         self.tray = None
@@ -453,6 +468,16 @@ class MainWindow(QMainWindow):
         titles.addWidget(desc)
         header.addWidget(icon)
         header.addLayout(titles)
+
+        # 内置浏览器入口放在标题右侧，属于「看数据」而不是「查数据」
+        self.web_btn = self._button("内置浏览器", "chip")
+        self.web_btn.setIcon(theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
+        self.web_btn.setIconSize(QSize(15, 15))
+        self.web_btn.setToolTip(
+            "打开常驻的内置浏览器（dakanu.cn），再点一次切回查询界面；浏览器不会自己关掉")
+        self.web_btn.clicked.connect(self._toggle_web)
+        header.addSpacing(4)
+        header.addWidget(self.web_btn)
         header.addStretch(1)
 
         self.auto_parse_box = QCheckBox("导入后自动解析")
@@ -480,11 +505,19 @@ class MainWindow(QMainWindow):
         header.addWidget(self.start_btn)
         header.addSpacing(6)
         header.addWidget(self.theme_switch)
+        # 设置放在右上角，和窗口按钮一组
+        self.settings_btn = self._button("", "icon")
+        self.settings_btn.setFixedSize(34, 30)
+        self.settings_btn.setIcon(theme.tinted_icon(resource_path("gear.png"), self.p["text_dim"]))
+        self.settings_btn.setIconSize(QSize(18, 18))
+        self.settings_btn.setToolTip("设置：外观、通用、LLM 识别与关于")
+        self.settings_btn.clicked.connect(self._open_settings)
+        header.addWidget(self.settings_btn)
         self.min_btn = self._window_button("min", "最小化", self.showMinimized)
         self.max_btn = self._window_button("max", "最大化", self._toggle_maximize)
         self.close_btn = self._window_button(
             "close", "关闭", self.close, kind="winClose")
-        header.addSpacing(4)
+        header.addSpacing(2)
         header.addWidget(self.min_btn)
         header.addWidget(self.max_btn)
         header.addWidget(self.close_btn)
@@ -539,19 +572,14 @@ class MainWindow(QMainWindow):
         self.retry_btn.setToolTip(
             "先用内置浏览器在 dakanu.cn 搜一遍失败项和缓存超过 3 天的行，"
             "让网站把战绩刷出来，再重新查询；重查失败时保留原有数据")
-        self.web_btn = self._button("内置浏览器")
-        self.web_btn.setToolTip(
-            "打开常驻的内置浏览器（dakanu.cn），再点一次切回查询界面；浏览器不会自己关掉")
         self.stop_btn = self._button("停止", "danger")
         self.requery_btn.clicked.connect(self._requery_selected)
         self.query_btn.clicked.connect(self._query_selected)
         self.retry_btn.clicked.connect(self._on_retry_clicked)
-        self.web_btn.clicked.connect(self._toggle_web)
         self.stop_btn.clicked.connect(self._stop_query)
         actions.addWidget(self.query_btn)
         actions.addWidget(self.requery_btn)
         actions.addWidget(self.retry_btn)
-        actions.addWidget(self.web_btn)
         actions.addWidget(self.stop_btn)
         self.table.itemSelectionChanged.connect(self._update_buttons)
         lower_layout.addLayout(actions)
@@ -586,9 +614,6 @@ class MainWindow(QMainWindow):
         self.history_list.currentRowChanged.connect(self._on_history_select)
         self.open_dir_btn = self._button("打开存储目录", "ghost")
         self.open_dir_btn.clicked.connect(self._open_data_folder)
-        self.settings_btn = self._button("设置", "ghost")
-        self.settings_btn.setToolTip("外观、LLM 接口与窗口设置")
-        self.settings_btn.clicked.connect(self._open_settings)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.delete_history_btn = self._button("删除所选", "danger")
@@ -602,7 +627,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.history_list, 1)
         layout.addWidget(self.open_dir_btn)
         layout.addLayout(buttons)
-        layout.addWidget(self.settings_btn)
         return card
 
     def _table_card(self):
@@ -2467,6 +2491,7 @@ class MainWindow(QMainWindow):
         if accent is not None:
             self.accent = accent
         self.p = theme.palette(self.theme_mode, self.accent)
+        self.apply_backdrop()
         app = QApplication.instance()
         if app is not None:
             theme.apply(app, self.p)
@@ -2483,6 +2508,10 @@ class MainWindow(QMainWindow):
                 theme.tinted_icon(resource_path("github.png"), self.p["text_dim"]))
             self.dakanu_btn.setIcon(
                 theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
+            self.web_btn.setIcon(
+                theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
+            self.settings_btn.setIcon(
+                theme.tinted_icon(resource_path("gear.png"), self.p["text_dim"]))
         for button in (getattr(self, "min_btn", None), getattr(self, "max_btn", None),
                        getattr(self, "close_btn", None)):
             if button is not None:
@@ -2494,8 +2523,30 @@ class MainWindow(QMainWindow):
         if old_pixmap is not None:
             self._theme_veil = play_veil(self, old_pixmap, veil_center, to_dark)
 
+    def apply_backdrop(self):
+        """有背景图时把卡片改成半透明并重画背景，没有时恢复默认外观。"""
+        if not hasattr(self, "root"):
+            return
+        on = backdrop.has_background()
+        if on:
+            self.root.set_backdrop(self.background_blur, self.background_dim)
+        else:
+            self.root.set_backdrop(None, 0)
+        self.p = theme.glass(self.p, on)
+        self.p["glass"] = on
+        self.root.update()
+
     def preview_theme(self, mode, accent):
         self.apply_theme(mode, accent)
+
+    def preview_background(self, blur, dim):
+        """设置页拖滑块时实时预览背景（不落盘，取消时由 _open_settings 还原）。"""
+        self.background_blur = blur
+        self.background_dim = dim
+        self.apply_backdrop()
+        app = QApplication.instance()
+        if app is not None:
+            theme.apply(app, self.p)
 
     def _on_theme_switch(self, mode):
         self.apply_theme(mode, self.accent, animate=True)
@@ -2528,12 +2579,15 @@ class MainWindow(QMainWindow):
     # 设置与托盘 ----------------------------------------------------------
     def _open_settings(self):
         original = (self.theme_mode, self.accent)
+        original_background = (self.background_blur, self.background_dim)
         dialog = SettingsDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             config = settings.load()
             recognizer.set_custom_fixes(config.get("ocr_fixes"))
             self.minimize_to_tray = config["minimize_to_tray"]
             self.success_sound = config["success_sound"]
+            self.background_blur = config["background_blur"]
+            self.background_dim = config["background_dim"]
             self.apply_theme(config["theme_mode"], config["accent"])
             self._setup_tray()
             if not self.minimize_to_tray and not self.isVisible():
@@ -2541,6 +2595,7 @@ class MainWindow(QMainWindow):
             self.llm_box.setToolTip(f"勾选后使用 LLM 识别（{config['model']}）")
             self._set_status("设置已保存")
         else:
+            self.background_blur, self.background_dim = original_background
             self.apply_theme(*original)
 
     @staticmethod

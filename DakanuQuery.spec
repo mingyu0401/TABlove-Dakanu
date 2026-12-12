@@ -7,8 +7,8 @@ collect_all 会把包里所有文件（测试、文档、用不到的 Qt 模块�
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('DakanuQuery.ico', '.'), ('check.png', '.'), ('github.png', '.'), ('globe.png', '.'),
-         ('sun.png', '.'), ('monitor.png', '.'), ('moon.png', '.'), ('chevron.png', '.'),
-         ('cursors', 'cursors')]
+         ('gear.png', '.'), ('sun.png', '.'), ('monitor.png', '.'), ('moon.png', '.'),
+         ('chevron.png', '.'), ('cursors', 'cursors')]
 binaries = []
 hiddenimports = ['webview.platforms.win32']
 for package in ('rapidocr_onnxruntime', 'numpy', 'onnxruntime', 'cv2',

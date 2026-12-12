@@ -3,14 +3,17 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import (
+    QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPixmap,
+)
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QScrollArea, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+import backdrop
 import cursor_theme
 import llm_ocr
 import settings
@@ -20,11 +23,53 @@ import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, VERSION
 from theme_widgets import ColorSwatches, ThemeModeCards, play_veil
 
+BACKGROUND_PREVIEW_HEIGHT = 132  # 外观页里背景预览的高度，宽度跟着页面走
+
 
 def _resource(name):
     base = getattr(sys, "_MEIPASS", None)
     root = Path(base) if base else Path(__file__).resolve().parent
     return root / name
+
+
+class _BackgroundPreview(QLabel):
+    """外观页里的背景预览：自己按当前尺寸绘制，不让图片尺寸撑宽页面。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._blur = 0
+        self._dim = 0
+        self.setObjectName("backgroundPreview")
+        self.setFixedHeight(BACKGROUND_PREVIEW_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setText("还没有背景图，点“选择图片”换一张")
+
+    def set_values(self, blur, dim):
+        self._blur = blur
+        self._dim = dim
+        self.setText("" if backdrop.has_background() else "还没有背景图，点“选择图片”换一张")
+        self.update()
+
+    def minimumSizeHint(self):
+        return QSize(160, BACKGROUND_PREVIEW_HEIGHT)
+
+    def paintEvent(self, event):
+        if not backdrop.has_background():
+            super().paintEvent(event)
+            return
+        pixmap = backdrop.preview(self.width(), self.height(), self._blur, self._dim)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setClipPath(_rounded(self.rect().adjusted(1, 1, -1, -1), 7))
+        painter.drawPixmap(0, 0, pixmap)
+        painter.end()
+
+
+def _rounded(rect, radius):
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(rect), radius, radius)
+    return path
 
 
 class _Bridge(QObject):
@@ -44,6 +89,7 @@ class SettingsDialog(QDialog):
         self._status_text = "尚未测试连接"
         self._status_kind = "muted"
         self._busy = False
+        self._background_saved = backdrop.snapshot()
         self.setWindowTitle("设置")
         self.setModal(True)
         self.resize(880, 600)
@@ -174,10 +220,94 @@ class SettingsDialog(QDialog):
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        layout.addWidget(self._section("主页背景"))
+        layout.addWidget(self._background_card())
         layout.addStretch(1)
         self.mode_cards.modeChanged.connect(self._preview)
         self.swatches.accentChanged.connect(self._preview)
         return page
+
+    def _background_card(self):
+        card, card_layout = self._card()
+        self.bg_preview = _BackgroundPreview()
+        card_layout.addWidget(self.bg_preview)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        choose = _button("选择图片")
+        choose.clicked.connect(self._choose_background)
+        self.bg_clear_btn = _button("恢复默认", "ghost")
+        self.bg_clear_btn.clicked.connect(self._clear_background)
+        row.addWidget(choose)
+        row.addWidget(self.bg_clear_btn)
+        row.addStretch(1)
+        card_layout.addLayout(row)
+
+        self.blur_value = QLabel()
+        self.blur_value.setObjectName("settingsStatus")
+        self.blur_value.setFixedWidth(44)
+        self.blur_value.setAlignment(Qt.AlignmentFlag.AlignRight
+                                     | Qt.AlignmentFlag.AlignVCenter)
+        self.blur_slider = QSlider(Qt.Orientation.Horizontal)
+        self.blur_slider.setRange(0, 100)
+        self.blur_slider.valueChanged.connect(self._on_background_changed)
+        self.dim_value = QLabel()
+        self.dim_value.setObjectName("settingsStatus")
+        self.dim_value.setFixedWidth(44)
+        self.dim_value.setAlignment(Qt.AlignmentFlag.AlignRight
+                                    | Qt.AlignmentFlag.AlignVCenter)
+        self.dim_slider = QSlider(Qt.Orientation.Horizontal)
+        self.dim_slider.setRange(0, 100)
+        self.dim_slider.valueChanged.connect(self._on_background_changed)
+        for title, slider, value in (("模糊度", self.blur_slider, self.blur_value),
+                                     ("加暗", self.dim_slider, self.dim_value)):
+            line = QHBoxLayout()
+            line.setSpacing(12)
+            label = self._label(title)
+            label.setFixedWidth(52)
+            line.addWidget(label)
+            line.addWidget(slider, 1)
+            line.addWidget(value)
+            card_layout.addLayout(line)
+
+        hint = QLabel("背景按“铺满窗口、不拉伸”显示，多余部分居中裁掉；"
+                      "默认模糊 20%、加暗 20%。设置里取消会恢复成原来的样子。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        card_layout.addWidget(hint)
+        return card
+
+    def _refresh_background(self):
+        self.blur_value.setText(f"{self.blur_slider.value()}%")
+        self.dim_value.setText(f"{self.dim_slider.value()}%")
+        self.bg_clear_btn.setEnabled(backdrop.has_background())
+        self.bg_preview.set_values(self.blur_slider.value(), self.dim_slider.value())
+
+    def _on_background_changed(self, *_):
+        self._refresh_background()
+        self._preview_background()
+
+    def _preview_background(self):
+        parent = self.parent()
+        if hasattr(parent, "preview_background"):
+            parent.preview_background(self.blur_slider.value(), self.dim_slider.value())
+
+    def _choose_background(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择主页背景", "", backdrop.FILE_FILTER)
+        if path and not backdrop.store(path):
+            self._set_status("背景图保存失败，请换一个位置再试", "error")
+            self.nav.setCurrentRow(0)
+            return
+        self._refresh_background()
+        self._preview_background()
+
+    def _clear_background(self):
+        backdrop.clear()
+        self.blur_slider.setValue(settings.DEFAULT_BACKGROUND_BLUR)
+        self.dim_slider.setValue(settings.DEFAULT_BACKGROUND_DIM)
+        self._refresh_background()
+        self._preview_background()
 
     def _general_page(self):
         page, layout = self._page("通用", "窗口行为、本地数据和 OCR 修正。")
@@ -497,6 +627,9 @@ class SettingsDialog(QDialog):
         self.mode_cards.set_mode(self._mode)
         self.swatches.set_accent(self._accent)
         self._pal = theme.palette(self._mode, self._accent)
+        self.blur_slider.setValue(config["background_blur"])
+        self.dim_slider.setValue(config["background_dim"])
+        self._refresh_background()
 
     def _preview_sound(self):
         sounds.play(self.sound_box.currentData())
@@ -568,6 +701,8 @@ class SettingsDialog(QDialog):
             "success_sound": self.sound_box.currentData() or sounds.DEFAULT,
             "theme_mode": self.mode_cards.mode(),
             "accent": self.swatches.accent(),
+            "background_blur": self.blur_slider.value(),
+            "background_dim": self.dim_slider.value(),
             "ocr_fixes": dict(self._ocr_fixes),
         }
 
@@ -744,6 +879,9 @@ class SettingsDialog(QDialog):
         self.model_list.hide()
         self.mode_cards.set_mode(config["theme_mode"])
         self.swatches.set_accent(config["accent"])
+        self.blur_slider.setValue(config["background_blur"])
+        self.dim_slider.setValue(config["background_dim"])
+        self._refresh_background()
         self._set_status("已恢复默认值，点击保存后生效", "muted")
         self._preview()
 
@@ -752,7 +890,13 @@ class SettingsDialog(QDialog):
         if not config:
             return
         settings.save(config)
+        self._background_saved = backdrop.snapshot()
         self.accept()
+
+    def reject(self):
+        # 取消时把背景图也还原回去（滑块和主题由主窗口按原来的设置重画）
+        backdrop.restore(self._background_saved)
+        super().reject()
 
     def _open_data_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(storage.data_folder())))

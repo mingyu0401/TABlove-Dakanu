@@ -8,7 +8,9 @@ from PySide6.QtCore import (
     QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -318,24 +320,54 @@ class ThemeVeil(QWidget):
         painter.drawPixmap(self.rect(), self._pixmap)
 
 
-def play_veil(parent, pixmap, center, to_dark, duration=480):
+def frame_interval(parent=None):
+    """一帧的毫秒数：跟随所在屏幕的刷新率（144Hz 约 7ms），拿不到时按 60 帧算。"""
+    screen = None
+    if parent is not None:
+        try:
+            screen = parent.screen()
+        except (AttributeError, RuntimeError):
+            screen = None
+    if screen is None:
+        screen = QGuiApplication.primaryScreen()
+    rate = 0.0
+    try:
+        rate = float(screen.refreshRate()) if screen is not None else 0.0
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        rate = 0.0
+    if rate < 30.0:
+        rate = 60.0
+    return max(4, int(round(1000.0 / rate)))
+
+
+def play_veil(parent, pixmap, center, to_dark, duration=None):
+    """盖住旧界面做圆形扩散。
+
+    duration 省略时按扩散半径估算（参照 Steamcommunity 302 的做法：半径越大越久，
+    夹在 340-620ms 之间），定时器间隔跟随屏幕刷新率而不是固定的 60 帧。
+    """
     veil = ThemeVeil(parent, pixmap, center, to_dark)
     width, height = parent.width(), parent.height()
     cx, cy = center.x(), center.y()
     max_radius = math.hypot(max(cx, width - cx), max(cy, height - cy)) + 24
+    if duration is None:
+        duration = min(620, max(340, int(max_radius / 2.6)))
     start, end = (0.0, max_radius) if to_dark else (max_radius, 0.0)
     veil.set_radius(start)
     veil.show()
     veil.raise_()
     timer = QTimer(veil)
     timer.setTimerType(Qt.TimerType.PreciseTimer)
-    timer.setInterval(16)
+    timer.setInterval(frame_interval(parent))
     started = time.monotonic()
+    last = [start]
 
     def tick():
-        progress = min(1.0, (time.monotonic() - started) / (duration / 1000.0))
+        elapsed = time.monotonic() - started
+        progress = min(1.0, elapsed / (duration / 1000.0))
         eased = 1.0 - (1.0 - progress) ** 3
-        veil.set_radius(start + (end - start) * eased)
+        last[0] = start + (end - start) * eased
+        veil.set_radius(last[0])
         if progress >= 1.0:
             timer.stop()
             veil.deleteLater()

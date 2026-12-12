@@ -129,11 +129,60 @@ def palette(mode, accent_key):
     return values
 
 
+def _alpha(hex_color, opacity):
+    """把 #RRGGBB 和不透明度（0-1）拼成 Qt 认的 #AARRGGBB。"""
+    color = QColor(hex_color)
+    return "#%02X%02X%02X%02X" % (
+        round(max(0.0, min(1.0, opacity)) * 255),
+        color.red(), color.green(), color.blue())
+
+
+def glass(pal, on=False):
+    """铺了背景图之后，卡片和控件改成半透明，让背景透出来。
+
+    没有背景图时原样返回，保证默认界面和以前一模一样。
+    """
+    if not on:
+        return dict(pal)
+    values = dict(pal)
+    card = pal["card"]
+    values.update({
+        # 深色下 0.72 才刚好能读，浅色下 0.80 保住白底的通透感
+        "card": _alpha(card, 0.72 if pal["is_dark"] else 0.80),
+        "card_border": _alpha(pal["card_border"], 0.85),
+        "bg_top": _alpha(pal["bg_top"], 0.0),
+        "bg_bottom": _alpha(pal["bg_bottom"], 0.0),
+        "sidebar_bg": _alpha(pal["sidebar_bg"], 0.66),
+        "list_bg": _alpha(pal["list_bg"], 0.55),
+        "list_hover": _alpha(pal["list_hover"], 0.72),
+        "table_bg": _alpha(pal["table_bg"], 0.55),
+        "table_alt": _alpha(pal["table_alt"], 0.55),
+        "header_bg": _alpha(pal["header_bg"], 0.72),
+        "header_border": _alpha(pal["header_border"], 0.85),
+        "preview_bg": _alpha(pal["preview_bg"], 0.55),
+        "input_bg": _alpha(pal["input_bg"], 0.66),
+        "input_border": _alpha(pal["input_border"], 0.85),
+        "button_bg": _alpha(pal["button_bg"], 0.72),
+        "button_hover": _alpha(pal["button_hover"], 0.88),
+        "button_pressed": _alpha(pal["button_pressed"], 0.94),
+        "button_border": _alpha(pal["button_border"], 0.85),
+        "disabled_bg": _alpha(pal["disabled_bg"], 0.55),
+        "ghost_hover": _alpha(pal["ghost_hover"], 0.72),
+        "tooltip_bg": _alpha(pal["tooltip_bg"], 0.96),
+        "menu_bg": _alpha(pal["menu_bg"], 0.96),
+        "msg_bg": _alpha(pal["msg_bg"], 0.92),
+        # 两队底色跟着表底一起变透明，不然会在半透明表里透出一块实色
+        "team_top": _alpha(pal["team_top"], 0.78),
+        "team_bottom": _alpha(pal["team_bottom"], 0.78),
+    })
+    return values
+
+
 QSS = Template("""
 QWidget { color: $text; font-family: "Microsoft YaHei UI", "Segoe UI"; }
 QWidget#root { background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1,
                                            stop:0 $bg_top, stop:1 $bg_bottom);
-               border: 1px solid $titlebar_border; }
+               border: 1px solid $root_border; }
 QLabel#title { font-size: 24px; font-weight: 600; color: $title; }
 QLabel#desc { font-size: 12px; color: $text_dim; }
 QLabel#section { font-size: 13px; font-weight: 600; color: $text; }
@@ -141,7 +190,7 @@ QLabel#hint { font-size: 12px; color: $text_dim; }
 QLabel#credit { font-size: 12px; color: $text_dim; }
 QLabel#footerStatus { font-size: 12px; color: $status_text; }
 QLabel#version { font-size: 12px; color: $text_dim; }
-QFrame#card, QFrame#footer { background: $card; border: 1px solid $card_border; border-radius: 8px; }
+QFrame#card, QFrame#footer { background: $card; border: 1px solid $card_border; border-radius: 10px; }
 QSplitter::handle { background: $card_border; border-radius: 3px; }
 QSplitter::handle:hover { background: $accent; }
 QSplitter#bodySplit::handle:horizontal { margin: 40px 4px; }
@@ -162,6 +211,10 @@ QPushButton[kind="ghost"] { background: transparent; border: 0; color: $link;
                             min-height: 28px; padding: 0 8px; }
 QPushButton[kind="ghost"]:hover { background: $ghost_hover; border-radius: 5px; }
 QPushButton[kind="ghost"]:disabled { color: $disabled_text; background: transparent; }
+QPushButton[kind="chip"] { background: $ghost_hover; color: $link; border: 1px solid $button_border;
+                           border-radius: 14px; min-height: 28px; padding: 0 12px; font-size: 12px; }
+QPushButton[kind="chip"]:hover { background: $button_hover; border-color: $accent; }
+QPushButton[kind="chip"]:disabled { color: $disabled_text; border-color: $card_border; }
 QPushButton[kind="symbol"] { background: $button_bg; color: $text; border: 1px solid $card_border;
                              border-radius: 6px; padding: 0; min-height: 24px; font-size: 15px; }
 QPushButton[kind="symbol"]:hover { background: $button_hover; border-color: $accent; color: $title; }
@@ -187,6 +240,13 @@ QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px;
                        background: $input_bg; border: 1px solid $input_border; }
 QCheckBox::indicator:hover { border-color: $text_dim; }
 QCheckBox::indicator:checked { background: $accent; border-color: $accent; }
+QSlider::groove:horizontal { background: $input_border; border-radius: 3px; height: 6px; }
+QSlider::sub-page:horizontal { background: $accent; border-radius: 3px; height: 6px; }
+QSlider::handle:horizontal { background: $title; border: 2px solid $accent; border-radius: 8px;
+                             width: 12px; height: 12px; margin: -5px 0; }
+QSlider::handle:horizontal:hover { background: $accent; }
+QSlider::groove:horizontal:disabled, QSlider::sub-page:horizontal:disabled { background: $card_border; }
+QSlider::handle:horizontal:disabled { border-color: $disabled_text; background: $disabled_bg; }
 QPushButton#addRow { background: transparent; border: 1px dashed $input_border; color: $text_dim;
                      border-radius: 8px; min-height: 36px; }
 QPushButton#addRow:hover { background: $button_hover; border-color: $accent; color: $title; }
@@ -267,6 +327,8 @@ QComboBox#settingsCombo QAbstractItemView { background: $input_bg; color: $text;
                                             selection-color: $selected_text;
                                             outline: none; }
 QLabel#settingsStatus { font-size: 12px; color: $text_dim; }
+QLabel#backgroundPreview { background: $preview_bg; border: 1px solid $card_border;
+                           border-radius: 8px; color: $text_dim; font-size: 12px; }
 QFrame#settingsFooter { background: transparent; border: 0;
                         border-top: 1px solid $card_border; }
 """)
@@ -281,6 +343,7 @@ def _resource(name):
 def build_qss(pal):
     values = dict(pal)
     values["chevron"] = _resource("chevron.png")
+    values["root_border"] = _alpha(pal["card_border"], 0.0 if pal.get("glass") else 1.0)
     return QSS.substitute(values)
 
 
