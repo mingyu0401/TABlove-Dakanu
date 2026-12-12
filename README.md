@@ -56,7 +56,7 @@
 ```
 pip install -r requirements.txt
 python app.py
-pyinstaller --noconfirm --onedir --windowed --name DakanuQuery --icon DakanuQuery.ico --add-data "DakanuQuery.ico;." --add-data "check.png;." --add-data "github.png;." --add-data "globe.png;." --add-data "sun.png;." --add-data "monitor.png;." --add-data "moon.png;." --add-data "chevron.png;." --add-data "cursors;cursors" --collect-all rapidocr_onnxruntime --collect-all numpy --collect-all onnxruntime --collect-all cv2 --collect-all webview --collect-all pythonnet --collect-all clr_loader --hidden-import webview.platforms.win32 app.py
+pyinstaller --noconfirm DakanuQuery.spec
 ```
 
 目录版输出在 `dist/DakanuQuery`，整个文件夹可以移动到任意位置运行；历史记录和缓存在其中的 `DakanuQuery_data`。

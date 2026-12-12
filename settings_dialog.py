@@ -317,6 +317,11 @@ class SettingsDialog(QDialog):
         reason_hint.setObjectName("hint")
         reason_hint.setWordWrap(True)
         card_layout.addWidget(reason_hint)
+        model_hint = QLabel("国模推荐 Kimi K3.1 Pro，任意档位，OCR 很强，生僻字和符号都准；"
+                            "其他厂国模基本都不行，国外御三家没测。")
+        model_hint.setObjectName("hint")
+        model_hint.setWordWrap(True)
+        card_layout.addWidget(model_hint)
         layout.addWidget(card)
 
         card, card_layout = self._card()
