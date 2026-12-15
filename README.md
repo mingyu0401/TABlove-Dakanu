@@ -56,7 +56,7 @@
 
 ## 开源协议与致谢
 
-本项目使用 [GNU General Public License v3.0](LICENSE) 开源，源码地址：https://github.com/mingyu0401/TABlove-Dakanu 。
+本项目使用 [GNU Affero General Public License v3.0](LICENSE) 开源，源码地址：https://github.com/mingyu0401/TABlove-Dakanu 。
 
 战绩数据来自 [dakanu.cn](https://dakanu.cn/) 的公开接口，感谢站方长期维护；本程序与 dakanu.cn 无隶属关系。
 
