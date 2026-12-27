@@ -4,7 +4,34 @@
 collect_all 会把包里所有文件（测试、文档、用不到的 Qt 模块、附属后端）一起带走，
 所以这里在 Analysis 之后按路径过滤，剔除运行时不会加载的部分。
 """
+from runpy import run_path
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct,
+    VSVersionInfo,
+)
+
+app_info = run_path(str(Path(SPECPATH) / "appinfo.py"))
+version = app_info["VERSION"].removeprefix("v")
+major, minor = map(int, version.split("."))
+version_code = app_info["VERSION_CODE"]
+file_version = (major, minor, 0, version_code)
+version_info = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=file_version, prodvers=file_version,
+                      mask=0x3F, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
+    kids=[
+        StringFileInfo([StringTable("080404B0", [
+            StringStruct("FileDescription", app_info["APP_NAME"]),
+            StringStruct("ProductName", app_info["APP_NAME"]),
+            StringStruct("FileVersion", ".".join(map(str, file_version))),
+            StringStruct("ProductVersion", version),
+            StringStruct("OriginalFilename", "DakanuQuery.exe"),
+        ])]),
+        VarFileInfo([VarStruct("Translation", [0x0804, 1200])]),
+    ],
+)
 
 datas = [('DakanuQuery.ico', '.'), ('check.png', '.'), ('github.png', '.'), ('globe.png', '.'),
          ('gear.png', '.'), ('sun.png', '.'), ('monitor.png', '.'), ('moon.png', '.'),
@@ -103,6 +130,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['DakanuQuery.ico'],
+    version=version_info,
 )
 coll = COLLECT(
     exe,

@@ -1,5 +1,4 @@
 """KLBQ赛前分析：对战截图 → 玩家 dakanu 战绩查询（PySide6 界面）。"""
-import colorsys
 import ctypes
 import json
 import math
@@ -13,16 +12,16 @@ from pathlib import Path
 
 from PIL import Image, ImageGrab
 from PySide6.QtCore import (
-    QByteArray, QEvent, QObject, QRect, QSize, Qt, QTimer, QUrl, Signal,
+    QByteArray, QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence,
-    QPainter, QPen, QPixmap, QShortcut,
+    QLinearGradient, QPainter, QPen, QRadialGradient, QRegion, QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
-    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizeGrip, QSizePolicy,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QMenu, QMessageBox, QPlainTextEdit, QSizeGrip, QSizePolicy,
     QSplitter, QStyledItemDelegate, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -41,7 +40,8 @@ import storage
 import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, VERSION
 from settings_dialog import SettingsDialog
-from theme_widgets import ThemeSwitch, play_veil
+from motion import ActivityMeter, AnimatedButton, motion_enabled, transition
+from theme_widgets import ThemeSwitch
 
 COLUMNS = [
     ("#", 34, "c"),
@@ -75,6 +75,11 @@ TIER_KEYS = {RANK_COL: "current_rank", BEST_COL: "best", SEASON_COL: "season_bes
 RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
 ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬", "I")
+
+
+def _overlap_area(first, second):
+    overlap = first.intersected(second)
+    return overlap.width() * overlap.height()
 
 
 def _text(value):
@@ -154,7 +159,7 @@ class _TitleBar(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
-class _WindowButton(QPushButton):
+class _WindowButton(AnimatedButton):
     """自绘的最小化 / 最大化 / 还原 / 关闭按钮，线条比字符图标更整齐。"""
 
     def __init__(self, glyph, tip, callback, pal, kind="win"):
@@ -167,11 +172,13 @@ class _WindowButton(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(cursor_theme.hand())
         self.setToolTip(tip)
+        self.setAccessibleName(tip)
         self.clicked.connect(callback)
 
     def set_glyph(self, glyph, tip):
         self.glyph = glyph
         self.setToolTip(tip)
+        self.setAccessibleName(tip)
         self.update()
 
     def set_palette(self, pal):
@@ -219,6 +226,119 @@ class _WindowButton(QPushButton):
 
 class _Table(QTableWidget):
     """按住 Shift 滚轮时左右滚动，方便在窗口化时看右侧的列。"""
+
+    FLASH_SECONDS = 0.52
+
+    def __init__(self, window, columns):
+        super().__init__(0, columns)
+        self.window = window
+        self.flashes = {}
+        self.highlights = {}
+        self.clock = QTimer(self)
+        self.clock.setTimerType(Qt.TimerType.PreciseTimer)
+        self.clock.timeout.connect(self._animate)
+        self.model().rowsRemoved.connect(self._prune)
+        self.model().modelReset.connect(self._prune)
+
+    def _prune(self, *_):
+        self.flashes = {row: t for row, t in self.flashes.items() if row < self.rowCount()}
+        self.highlights = {key: t for key, t in self.highlights.items() if key[0] < self.rowCount()}
+        self.refresh_motion()
+
+    def flash(self, row):
+        if motion_enabled():
+            self.flashes[row] = time.monotonic()
+            self.refresh_motion()
+
+    def set_highlights(self, cells):
+        now = time.monotonic()
+        self.highlights = {cell: self.highlights.get(cell, now) for cell in cells}
+        self.refresh_motion()
+
+    def refresh_motion(self):
+        self._animate()
+
+    def _animate(self):
+        now = time.monotonic()
+        self.flashes = {row: t for row, t in self.flashes.items() if now - t < self.FLASH_SECONDS}
+        settling = any(now - t < 0.38 for t in self.highlights.values())
+        running = self.flashes or self.window.active_versions or settling
+        if self.isVisible() and motion_enabled() and running:
+            if not self.clock.isActive():
+                rate = self.screen().refreshRate()
+                self.clock.start(round(1000 / max(60, min(240, rate))))
+        else:
+            self.clock.stop()
+        self.viewport().update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_motion()
+
+    def hideEvent(self, event):
+        self.clock.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        viewport = self.viewport()
+        now = time.monotonic()
+        pal = self.window.p
+        painter = QPainter(viewport)
+        painter.setClipRegion(event.region())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        editing = self.window._editing_cell()
+        if editing is not None:
+            painter.setClipRegion(
+                QRegion(viewport.rect()).subtracted(QRegion(self.visualRect(
+                    self.model().index(*editing)))), Qt.ClipOperation.IntersectClip)
+        rows = self.flashes.keys() | self.window.active_versions.keys()
+        for row in rows:
+            if row >= self.rowCount():
+                continue
+            y, height = self.rowViewportPosition(row), self.rowHeight(row)
+            if y + height <= 0 or y >= viewport.height():
+                continue
+            rect = QRectF(1, y + 1, viewport.width() - 2, height - 2)
+            if row in self.flashes:
+                progress = min(1.0, (now - self.flashes[row]) / self.FLASH_SECONDS)
+                glow = QColor(pal["accent"])
+                glow.setAlphaF(0.23 * (1.0 - progress) ** 2)
+                wash = QLinearGradient(rect.topLeft(), rect.topRight())
+                wash.setColorAt(0.0, glow)
+                glow.setAlpha(0)
+                wash.setColorAt(1.0, glow)
+                painter.fillRect(rect, wash)
+            if row in self.window.active_versions:
+                track = QColor(pal["link"])
+                track.setAlphaF(0.55)
+                painter.setPen(QPen(track, 1.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(rect, 5, 5)
+                if motion_enabled():
+                    phase = (now % 1.45) / 1.45
+                    center = rect.left() + phase * rect.width()
+                    span = min(125, rect.width() * 0.16)
+                    beam = QLinearGradient(center - span, 0, center + span, 0)
+                    clear = QColor(pal["accent"])
+                    clear.setAlpha(0)
+                    beam.setColorAt(0, clear)
+                    beam.setColorAt(0.5, QColor(pal["accent"]))
+                    beam.setColorAt(1, clear)
+                    painter.fillRect(QRectF(rect.left() + 3, rect.bottom() - 1,
+                                            rect.width() - 6, 2), beam)
+        for (row, col), started in self.highlights.items():
+            rect = self.visualRect(self.model().index(row, col))
+            if not rect.intersects(viewport.rect()):
+                continue
+            color_key = {LEVEL_COL: "text_dim", UID_COL: "link", DAMAGE_COL: "warn",
+                         PRIVACY_COL: "danger", WINRATE_COL: "success"}[col]
+            color = QColor(pal[color_key])
+            progress = min(1.0, (now - started) / 0.38) if motion_enabled() else 1.0
+            color.setAlphaF(0.62 + 0.34 * (1.0 - progress))
+            painter.setPen(QPen(color, 1.1 + 0.8 * (1.0 - progress)))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(rect).adjusted(2, 3, -2, -3), 5, 5)
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
@@ -287,9 +407,24 @@ class _RootWidget(QWidget):
         self.update()
 
     def paintEvent(self, event):
+        pal = self._window.p
         if self._backdrop is not None:
             backdrop.paint(self, *self._backdrop)
-        super().paintEvent(event)
+        else:
+            painter = QPainter(self)
+            painter.fillRect(self.rect(), QColor(pal["bg_bottom"]))
+            aura = QRadialGradient(QPointF(self.width() * 0.16, -20),
+                                   max(self.width() * 0.68, 1))
+            tint = QColor(pal["accent"])
+            tint.setAlphaF(0.135 if pal["is_dark"] else 0.19)
+            aura.setColorAt(0, tint)
+            tint.setAlpha(0)
+            aura.setColorAt(1, tint)
+            painter.fillRect(self.rect(), aura)
+            painter.end()
+        painter = QPainter(self)
+        painter.setPen(QColor(pal["card_border"]))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     def _edges_at(self, pos):
         if self._window.isMaximized():
@@ -386,13 +521,7 @@ class MainWindow(QMainWindow):
         self.run_time = ""
         self.entries = []
         self.cell_cache = {}
-        self.flash_tokens = {}
-        self.active_indices = set()
         self.active_versions = {}
-        self.active_frames = {}
-        self.active_phase = 0
-        self.stat_frames = {}
-        self.stat_phase = 0
         self._updating = False
         self.ocr_token = 0
         self.analyzing = False
@@ -430,10 +559,6 @@ class MainWindow(QMainWindow):
         self.bridge.web_shown.connect(self._on_web_shown)
         self.bridge.web_exit.connect(self._on_web_exit)
 
-        self.stat_timer = QTimer(self)
-        self.stat_timer.setInterval(90)
-        self.stat_timer.timeout.connect(self._stat_tick)
-
         # 界面状态的持久化：勾选和列宽一变就防抖存盘，退出时再整体存一次
         self._layout_ready = False
         self._fitting = False
@@ -458,9 +583,6 @@ class MainWindow(QMainWindow):
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(self._system_scheme_changed)
 
-        self.active_timer = QTimer(self)
-        self.active_timer.setInterval(90)
-        self.active_timer.timeout.connect(self._active_tick)
         self._start_lock = threading.Lock()
         self._next_start = 0.0
 
@@ -469,7 +591,7 @@ class MainWindow(QMainWindow):
 
     # 界面搭建 ------------------------------------------------------------
     def _button(self, text, kind=None):
-        button = QPushButton(text)
+        button = AnimatedButton(text)
         if kind:
             button.setProperty("kind", kind)
         button.setCursor(cursor_theme.hand())
@@ -478,113 +600,15 @@ class MainWindow(QMainWindow):
     def _window_button(self, glyph, tip, callback, kind="win"):
         return _WindowButton(glyph, tip, callback, self.p, kind)
 
-    @staticmethod
-    def _divider():
-        """工具栏里的竖向分隔线。"""
-        line = QFrame()
-        line.setObjectName("toolbarDivider")
-        line.setFrameShape(QFrame.Shape.VLine)
-        line.setFixedWidth(1)
-        line.setFixedHeight(22)
-        return line
-
     def _build(self):
         root = _RootWidget(self)
         self.root = root
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(24, 16, 24, 14)
-        outer.setSpacing(12)
-
-        # 顶部：图标 + 标题 + 导入 / 开始查询；同时作为无边框窗口的拖动区
-        self.header = _TitleBar(self)
-        header = QHBoxLayout(self.header)
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(14)
-        badge = QFrame()
-        badge.setObjectName("iconBadge")
-        badge.setFixedSize(52, 52)
-        badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        badge_layout = QHBoxLayout(badge)
-        badge_layout.setContentsMargins(0, 0, 0, 0)
-        icon = QLabel()
-        pixmap = QIcon(resource_path("DakanuQuery.ico")).pixmap(96, 96)
-        if not pixmap.isNull():
-            icon.setPixmap(pixmap.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio,
-                                         Qt.TransformationMode.SmoothTransformation))
-        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        badge_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignCenter)
-        titles = QVBoxLayout()
-        titles.setSpacing(3)
-        title = QLabel(APP_NAME)
-        title.setObjectName("title")
-        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        desc = QLabel("识别《卡拉彼丘》对战截图，查询 dakanu 排位数据")
-        desc.setObjectName("desc")
-        desc.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        titles.addWidget(title)
-        titles.addWidget(desc)
-        header.addWidget(badge)
-        header.addLayout(titles)
-
-        # 内置浏览器入口放在标题右侧，属于「看数据」而不是「查数据」
-        self.web_btn = self._button("内置浏览器", "chip")
-        self.web_btn.setIcon(theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
-        self.web_btn.setIconSize(QSize(15, 15))
-        self.web_btn.setToolTip(
-            "打开常驻的内置浏览器（dakanu.cn），再点一次切回查询界面；浏览器不会自己关掉")
-        self.web_btn.clicked.connect(self._toggle_web)
-        header.addSpacing(4)
-        header.addWidget(self.web_btn)
-        header.addStretch(1)
-
-        self.auto_parse_box = QCheckBox("导入后自动解析")
-        self.auto_parse_box.setToolTip(
-            "勾选后，导入截图或粘贴截图识别完成就直接开始查询，不用再点“开始查询”")
-        self.import_btn = self._button("导入截图")
-        self.paste_btn = self._button("粘贴截图")
-        self.text_btn = self._button("粘贴名单")
-        self.start_btn = self._button("开始查询", "primary")
-        self.llm_box = QCheckBox("LLM 识别")
-        self.llm_box.setToolTip(
-            f"勾选后使用 LLM 识别（{settings.load()['model']}）")
-        check_icon = resource_path("check.png")
-        if Path(check_icon).exists():
-            check_style = 'QCheckBox::indicator:checked { image: url("%s"); }' % (
-                check_icon.replace("\\", "/"))
-            self.llm_box.setStyleSheet(check_style)
-            self.auto_parse_box.setStyleSheet(check_style)
-        self.theme_switch = ThemeSwitch()
-        self.theme_switch.set_mode(self.theme_mode)
-        header.addWidget(self.auto_parse_box)
-        for button in (self.import_btn, self.paste_btn, self.text_btn):
-            header.addWidget(button)
-        header.addWidget(self.llm_box)
-        header.addWidget(self.start_btn)
-        header.addWidget(self._divider())
-        header.addWidget(self.theme_switch)
-        # 设置放在右上角，和窗口按钮一组
-        self.settings_btn = self._button("", "icon")
-        self.settings_btn.setFixedSize(34, 30)
-        self.settings_btn.setIcon(theme.tinted_icon(resource_path("gear.png"), self.p["text_dim"]))
-        self.settings_btn.setIconSize(QSize(18, 18))
-        self.settings_btn.setToolTip("设置：外观、通用、LLM 识别与关于")
-        self.settings_btn.clicked.connect(self._open_settings)
-        header.addWidget(self.settings_btn)
-        self.min_btn = self._window_button("min", "最小化", self.showMinimized)
-        self.max_btn = self._window_button("max", "最大化", self._toggle_maximize)
-        self.close_btn = self._window_button(
-            "close", "关闭", self.close, kind="winClose")
-        header.addSpacing(2)
-        header.addWidget(self.min_btn)
-        header.addWidget(self.max_btn)
-        header.addWidget(self.close_btn)
-        self.import_btn.clicked.connect(self._import_file)
-        self.paste_btn.clicked.connect(self._paste_image)
-        self.text_btn.clicked.connect(self._import_text)
-        self.start_btn.clicked.connect(self._start_query)
-        self.theme_switch.modeChanged.connect(self._on_theme_switch)
-        outer.addWidget(self.header)
+        outer.setContentsMargins(18, 9, 18, 12)
+        outer.setSpacing(10)
+        outer.addWidget(self._build_header())
+        outer.addWidget(self._import_bar())
 
         body = QSplitter(Qt.Orientation.Horizontal)
         body.setObjectName("bodySplit")
@@ -609,15 +633,13 @@ class MainWindow(QMainWindow):
         lower.setObjectName("lowerPane")
         lower.setMinimumHeight(150)
         lower_layout = QVBoxLayout(lower)
-        lower_layout.setContentsMargins(0, 8, 0, 0)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
         lower_layout.setSpacing(10)
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        failure_hint = QLabel("查询失败大概率是该账号在 dakanu 网站暂时查询失败，换个低峰期重试即可")
-        failure_hint.setObjectName("hint")
-        failure_hint.setToolTip("查询失败大概率是该账号的网站查询失败，换低峰期查询即可")
-        failure_hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        actions.addWidget(failure_hint)
+        self.selection_info = QLabel("未选择玩家")
+        self.selection_info.setObjectName("hint")
+        actions.addWidget(self.selection_info)
         actions.addStretch(1)
         self.requery_btn = self._button("申请刷新选中")
         self.requery_btn.setToolTip(
@@ -650,26 +672,105 @@ class MainWindow(QMainWindow):
         body.addWidget(main)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        body.setSizes([252, 1000])
-        self.main_split.setSizes([520, 300])
+        body.setSizes([232, 1160])
+        self.main_split.setSizes([520, 195])
         self.body_split = body
         outer.addWidget(body, 1)
         outer.addWidget(self._footer())
 
+    def _build_header(self):
+        self.header = _TitleBar(self)
+        header = QHBoxLayout(self.header)
+        header.setContentsMargins(5, 0, 0, 0)
+        header.setSpacing(10)
+        icon = QLabel()
+        icon.setPixmap(QIcon(resource_path("DakanuQuery.ico")).pixmap(
+            QSize(32, 32), self.devicePixelRatioF()))
+        title = QLabel(APP_NAME)
+        title.setObjectName("title")
+        for label in (icon, title):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            header.addWidget(label)
+        header.addStretch(1)
+        self.web_btn = self._button("内置浏览器", "chip")
+        self.web_btn.setIconSize(QSize(15, 15))
+        self.web_btn.setToolTip("打开 dakanu.cn 的内置浏览器")
+        self.web_btn.clicked.connect(self._toggle_web)
+        header.addWidget(self.web_btn)
+        self.theme_switch = ThemeSwitch()
+        self.theme_switch.set_mode(self.theme_mode)
+        self.theme_switch.modeChanged.connect(self._on_theme_switch)
+        header.addWidget(self.theme_switch)
+        self.settings_btn = self._button("", "icon")
+        self.settings_btn.setFixedSize(34, 32)
+        self.settings_btn.setIconSize(QSize(18, 18))
+        self.settings_btn.setToolTip("设置")
+        self.settings_btn.setAccessibleName("设置")
+        self.settings_btn.clicked.connect(self._open_settings)
+        header.addWidget(self.settings_btn)
+        header.addSpacing(8)
+        self.min_btn = self._window_button("min", "最小化", self.showMinimized)
+        self.max_btn = self._window_button("max", "最大化", self._toggle_maximize)
+        self.close_btn = self._window_button("close", "关闭", self.close, kind="winClose")
+        for button in (self.min_btn, self.max_btn, self.close_btn):
+            header.addWidget(button)
+        return self.header
+
+    def _import_bar(self):
+        bar = QFrame()
+        bar.setObjectName("importBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(8)
+        label = QLabel("导入对战")
+        label.setObjectName("section")
+        layout.addWidget(label)
+        layout.addSpacing(8)
+        self.import_btn = self._button("导入截图")
+        self.paste_btn = self._button("粘贴截图")
+        self.text_btn = self._button("粘贴名单")
+        self.start_btn = self._button("开始查询", "primary")
+        self.auto_parse_box = QCheckBox("导入后自动查询")
+        self.auto_parse_box.setToolTip("截图识别完成后自动开始查询")
+        self.llm_box = QCheckBox("LLM 识别")
+        self.llm_box.setToolTip(f"勾选后使用 LLM 识别（{settings.load()['model']}）")
+        for button, action in (
+            (self.import_btn, self._import_file), (self.paste_btn, self._paste_image),
+            (self.text_btn, self._import_text), (self.start_btn, self._start_query),
+        ):
+            button.clicked.connect(action)
+        for button in (self.import_btn, self.paste_btn, self.text_btn):
+            layout.addWidget(button)
+        layout.addStretch(1)
+        layout.addWidget(self.llm_box)
+        layout.addSpacing(8)
+        layout.addWidget(self.auto_parse_box)
+        layout.addSpacing(8)
+        layout.addWidget(self.start_btn)
+        return bar
+
     def _history_card(self):
         card = QFrame()
-        card.setObjectName("card")
-        card.setMinimumWidth(180)
+        card.setObjectName("historyCard")
+        card.setMinimumWidth(174)
         card.setMaximumWidth(460)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(10)
         title = QLabel("查询历史")
         title.setObjectName("section")
-        self.new_btn = self._button("＋  新开查询")
+        self.new_btn = self._button("＋  新开查询", "subtle")
         self.new_btn.clicked.connect(self._new_query)
         self.history_list = QListWidget()
+        self.history_list.setObjectName("historyList")
+        self.history_list.setAccessibleName("查询历史")
+        self.history_list.setWordWrap(True)
+        self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history_empty = QLabel("还没有查询记录")
+        self.history_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.history_empty.setObjectName("emptyHistory")
         self.history_list.currentRowChanged.connect(self._on_history_select)
+        self.history_list.currentRowChanged.connect(self._update_buttons)
         self.open_dir_btn = self._button("打开存储目录", "ghost")
         self.open_dir_btn.clicked.connect(self._open_data_folder)
         buttons = QHBoxLayout()
@@ -683,6 +784,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         layout.addWidget(self.new_btn)
         layout.addWidget(self.history_list, 1)
+        layout.addWidget(self.history_empty, 1)
         layout.addWidget(self.open_dir_btn)
         layout.addLayout(buttons)
         return card
@@ -698,20 +800,22 @@ class MainWindow(QMainWindow):
         head.setSpacing(10)
         title = QLabel("对战名单")
         title.setObjectName("section")
-        hint = QLabel("排位爆破数据 · 单击游戏名或 UID 可修改 · Ctrl 多选 · 拖动列分隔线调整列宽")
-        hint.setObjectName("hint")
+        hint = QLabel("排位爆破")
+        hint.setObjectName("tag")
+        hint.setToolTip("单击游戏名或 UID 可修改，按住 Ctrl 可多选，拖动表头可调整列宽")
         head.addWidget(title)
+        head.addWidget(hint)
+        head.addStretch(1)
         head.addLayout(_team_legend(
             "行首色条标出队伍：1-5 行是上方队伍，6-10 行是下方队伍"))
-        head.addStretch(1)
-        head.addWidget(hint)
         layout.addLayout(head)
 
-        self.table = _Table(0, len(COLUMNS))
+        self.table = _Table(self, len(COLUMNS))
         # 色条只画在行首那一列，其余列保持默认绘制
         self.table.setItemDelegateForColumn(0, _TeamBarDelegate(self))
         self.table.setHorizontalHeader(_HeaderView(self.table))
         self.table.setHorizontalHeaderLabels([column[0] for column in COLUMNS])
+        self.table.setAccessibleName("对战名单")
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -744,13 +848,11 @@ class MainWindow(QMainWindow):
             header_item.setToolTip(tooltip)
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.itemChanged.connect(self._on_item_changed)
-        self.table.verticalScrollBar().valueChanged.connect(self._position_active)
-        self.table.horizontalScrollBar().valueChanged.connect(self._position_active)
         self._windowed_widths = None
         self._fit_pending = False
         layout.addWidget(self.table, 1)
 
-        self.add_btn = QPushButton("＋  添加一行")
+        self.add_btn = AnimatedButton("＋  添加一行")
         self.add_btn.setObjectName("addRow")
         self.add_btn.setCursor(cursor_theme.hand())
         self.add_btn.clicked.connect(self._add_row)
@@ -760,9 +862,9 @@ class MainWindow(QMainWindow):
 
     def _preview_card(self):
         card = QFrame()
-        card.setObjectName("card")
+        card.setObjectName("outputCard")
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
 
         split = QSplitter(Qt.Orientation.Horizontal, card)
@@ -785,13 +887,13 @@ class MainWindow(QMainWindow):
         left_layout.addLayout(head)
         symbols = QHBoxLayout()
         symbols.setSpacing(4)
-        symbol_hint = QLabel("常用 ID 符号（点击插入）")
+        symbol_hint = QLabel("ID 符号")
         symbol_hint.setObjectName("hint")
         symbols.addWidget(symbol_hint)
         self.symbol_buttons = []
         for symbol in ID_SYMBOLS:
             button = self._button(symbol, "symbol")
-            button.setFixedSize(30, 26)
+            button.setFixedSize(23, 26)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setToolTip(f"插入「{symbol}」到正在编辑的游戏名")
             button.clicked.connect(
@@ -801,6 +903,7 @@ class MainWindow(QMainWindow):
         symbols.addStretch(1)
         left_layout.addLayout(symbols)
         self.preview = QPlainTextEdit()
+        self.preview.setAccessibleName("复制文案预览")
         self.preview.setReadOnly(True)
         self.preview.setMinimumHeight(64)
         self.preview.setPlaceholderText("查询完成后，这里会生成可以一键复制的战绩文案")
@@ -825,6 +928,7 @@ class MainWindow(QMainWindow):
         ahead.addWidget(self.analyze_btn)
         right_layout.addLayout(ahead)
         self.analysis = QPlainTextEdit()
+        self.analysis.setAccessibleName("LLM 胜率分析")
         self.analysis.setReadOnly(True)
         self.analysis.setMinimumHeight(64)
         self.analysis.setPlaceholderText(
@@ -843,7 +947,7 @@ class MainWindow(QMainWindow):
     def _footer(self):
         footer = QFrame()
         footer.setObjectName("footer")
-        footer.setFixedHeight(40)
+        footer.setFixedHeight(34)
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(16, 0, 12, 0)
         layout.setSpacing(8)
@@ -851,8 +955,9 @@ class MainWindow(QMainWindow):
         self.dot.setFixedSize(8, 8)
         self.status_label = QLabel("准备就绪：导入截图，或直接填写游戏名 / UID")
         self.status_label.setObjectName("footerStatus")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.credit_label = QLabel("数据来自 dakanu.cn，感谢其公开接口")
+        self.credit_label = QLabel("数据来源")
         self.credit_label.setObjectName("credit")
         self.dakanu_btn = self._button("dakanu.cn", "link")
         self.dakanu_btn.setIcon(theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
@@ -868,6 +973,8 @@ class MainWindow(QMainWindow):
         version.setObjectName("version")
         layout.addWidget(self.dot)
         layout.addWidget(self.status_label, 1)
+        self.activity = ActivityMeter()
+        layout.addWidget(self.activity)
         layout.addWidget(self.credit_label)
         layout.addWidget(self.dakanu_btn)
         layout.addWidget(self.github_btn)
@@ -880,27 +987,27 @@ class MainWindow(QMainWindow):
 
     def _fit_to_screen(self):
         screen = QApplication.primaryScreen().availableGeometry()
-        width = min(1480, max(980, screen.width() - 40))
-        height = min(820, max(680, screen.height() - 80))
-        self.setMinimumSize(min(1100, width), min(700, height))
-        self.resize(width, height)
-        self.move(screen.x() + (screen.width() - width) // 2,
-                  screen.y() + (screen.height() - height) // 2)
+        self.setMinimumSize(min(980, max(1, screen.width() - 16)),
+                            min(620, max(1, screen.height() - 24)))
+        self.resize(min(1480, screen.width() - 32), min(880, screen.height() - 48))
+        self.move(screen.center() - self.rect().center())
 
     def _apply_saved_layout(self, layout):
-        """恢复上次退出时的窗口大小、位置、分隔条、列宽和勾选状态。"""
+        """恢复窗口、分隔条、列宽和勾选状态，并把窗口移回可用屏幕。"""
         geometry = layout.get("window")
         if geometry:
             x, y, width, height = geometry
-            screen = QApplication.primaryScreen().availableGeometry()
-            # 位置落在屏幕外（比如拔掉副屏）时只恢复大小
-            visible = any(screen_rect.intersects(QRect(x, y, width, height))
-                          for screen_rect in
-                          [s.availableGeometry() for s in QApplication.screens()])
-            if visible:
-                self.setGeometry(x, y, width, height)
-            else:
-                self.resize(width, height)
+            saved = QRect(x, y, width, height)
+            screens = [screen.availableGeometry() for screen in QApplication.screens()]
+            target = max(screens, key=lambda screen: _overlap_area(screen, saved))
+            if not target.intersects(saved):
+                target = QApplication.primaryScreen().availableGeometry()
+                x, y = self.x(), self.y()
+            width = max(self.minimumWidth(), min(width, target.width()))
+            height = max(self.minimumHeight(), min(height, target.height()))
+            x = max(target.left(), min(x, target.right() - width + 1))
+            y = max(target.top(), min(y, target.bottom() - height + 1))
+            self.setGeometry(x, y, width, height)
         body = layout.get("body")
         if body and hasattr(self, "body_split"):
             self.body_split.setSizes(body)
@@ -1012,11 +1119,11 @@ class MainWindow(QMainWindow):
                 widths = self._windowed_widths
                 total = sum(widths)
                 viewport = self.table.viewport().width()
-                if total <= 0 or viewport <= total:
+                if total <= 0:
                     return
-                extra = viewport - total
+                extra = max(0, viewport - total)
                 scaled = [width + int(extra * width / total) for width in widths]
-                scaled[-1] += viewport - sum(scaled)
+                scaled[-1] += total + extra - sum(scaled)
                 for col, width in enumerate(scaled):
                     header.resizeSection(col, width)
             elif self._windowed_widths is not None:
@@ -1032,7 +1139,9 @@ class MainWindow(QMainWindow):
 
     # 状态 ----------------------------------------------------------------
     def _set_status(self, text, error=False):
+        self._status_error = error
         self.status_label.setText(text)
+        self.status_label.setToolTip(text)
         if error:
             dot_color = self.p["danger"]
             self.status_label.setStyleSheet(f"color: {self.p['danger']};")
@@ -1045,14 +1154,20 @@ class MainWindow(QMainWindow):
         idle = not self.busy and not self.refreshing
         names = self._names()
         has_errors = any(self._needs_recheck(row) for row in self.rows.values())
+        selected = self._selected_indexes()
+        self.selection_info.setText(f"已选 {len(selected)} 名玩家" if selected else "未选择玩家")
+        self.activity.set_activity(
+            self.busy or self.refreshing or self.analyzing,
+            self.done / self.total if self.busy and not self.recognizing and self.total else None,
+            self.p["link"])
         self.import_btn.setEnabled(idle)
         self.paste_btn.setEnabled(idle)
         self.text_btn.setEnabled(idle)
         self.start_btn.setEnabled(idle and bool(names))
         self.requery_btn.setEnabled(
-            not self.recognizing and bool(self._selected_indexes()))
+            not self.recognizing and bool(selected))
         self.query_btn.setEnabled(
-            not self.recognizing and bool(self._selected_indexes()))
+            not self.recognizing and bool(selected))
         self.retry_btn.setEnabled(idle and has_errors)
         self.web_btn.setText("切回查询界面" if self.web_visible else "内置浏览器")
         self.stop_btn.setEnabled(self.busy)
@@ -1062,8 +1177,9 @@ class MainWindow(QMainWindow):
         self.copy_analysis_btn.setEnabled(bool(self.analysis.toPlainText().strip()))
         self.new_btn.setEnabled(idle)
         self.add_btn.setEnabled(idle)
-        self.delete_history_btn.setEnabled(idle)
-        self.clear_history_btn.setEnabled(idle)
+        self.history_list.setEnabled(idle)
+        self.delete_history_btn.setEnabled(idle and self.history_list.currentRow() >= 0)
+        self.clear_history_btn.setEnabled(idle and bool(self.entries))
         # 符号按钮在查询中也要能点：改名不分查询状态，只有截图识别时才不能改
         for button in getattr(self, "symbol_buttons", []):
             button.setEnabled(not self.recognizing)
@@ -1157,8 +1273,7 @@ class MainWindow(QMainWindow):
             self._updating = False
         self.cell_cache[(index, NAME_COL)] = self._cell_text(index, NAME_COL)
         self.cell_cache[(index, UID_COL)] = self._cell_text(index, UID_COL)
-        if hasattr(self, "stat_timer"):
-            self._refresh_stat_highlights()
+        self._refresh_stat_highlights()
 
     def _status_color(self, status):
         if status == "已完成":
@@ -1223,7 +1338,6 @@ class MainWindow(QMainWindow):
         self.versions = {}
         self.keep_rows = {}
         self.cell_cache = {}
-        self.flash_tokens = {}
         self.table.setRowCount(count)
         for index in range(count):
             self.versions[index] = 0
@@ -1238,7 +1352,6 @@ class MainWindow(QMainWindow):
         self.versions = {}
         self.keep_rows = {}
         self.cell_cache = {}
-        self.flash_tokens = {}
         self.table.setRowCount(len(names))
         for index, name in enumerate(names):
             self.versions[index] = 0
@@ -1290,53 +1403,16 @@ class MainWindow(QMainWindow):
 
     # 行动画 --------------------------------------------------------------
     def _flash_row(self, index):
-        """行出现或名字变化时，让背景快速扫过一组颜色。"""
-        if index >= self.table.rowCount():
-            return
-        token = self.flash_tokens.get(index, 0) + 1
-        self.flash_tokens[index] = token
-
-        def step(frame):
-            if self.flash_tokens.get(index) != token or index >= self.table.rowCount():
-                return
-            if frame >= len(self.p["flash"]):
-                self._restore_row(index)
-                return
-            color = QBrush(QColor(self.p["flash"][frame]))
-            editing = self._editing_cell()
-            for col in range(len(COLUMNS)):
-                if editing == (index, col):
-                    continue  # 改正在编辑的格子会关掉编辑器，输入就丢了
-                item = self.table.item(index, col)
-                if item is not None:
-                    item.setBackground(color)
-            QTimer.singleShot(65, lambda: step(frame + 1))
-
-        step(0)
+        if 0 <= index < self.table.rowCount():
+            self.table.flash(index)
 
     def _team_color(self, index):
         """1-5 行是上方队伍，6-10 行是下方队伍，两队底色不同。"""
         return self.p["team_top"] if index < 5 else self.p["team_bottom"]
 
-    def _restore_row(self, index):
-        team = QBrush(QColor(self._team_color(index)))
-        editing = self._editing_cell()
-        for col in range(len(COLUMNS)):
-            if editing == (index, col):
-                continue
-            item = self.table.item(index, col)
-            if item is not None:
-                item.setBackground(team)
-
     def _clear_active(self):
-        for frame in self.active_frames.values():
-            frame.hide()
-            frame.deleteLater()
-        self.active_frames.clear()
-        self.active_indices.clear()
         self.active_versions.clear()
-        if hasattr(self, "active_timer"):
-            self.active_timer.stop()
+        self.table.refresh_motion()
 
     def _set_active(self, index):
         self._clear_active()
@@ -1344,78 +1420,19 @@ class MainWindow(QMainWindow):
             self._add_active(index, self.versions.get(index, 0))
 
     def _add_active(self, index, version):
-        if index >= self.table.rowCount():
-            return
-        self.active_indices.add(index)
-        self.active_versions[index] = version
-        frame = self.active_frames.get(index)
-        if frame is None:
-            frame = QFrame(self.table.viewport())
-            frame.setObjectName("activeRow")
-            frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            self.active_frames[index] = frame
-        self._position_active()
-        frame.show()
-        frame.raise_()
-        if not self.active_timer.isActive():
-            self.active_timer.start()
+        if 0 <= index < self.table.rowCount():
+            self.active_versions[index] = version
+            self.table.refresh_motion()
 
     def _remove_active(self, index, version=None):
-        if version is not None and self.active_versions.get(index) != version:
-            return
-        self.active_indices.discard(index)
-        self.active_versions.pop(index, None)
-        frame = self.active_frames.pop(index, None)
-        if frame is not None:
-            frame.hide()
-            frame.deleteLater()
-        if not self.active_indices and hasattr(self, "active_timer"):
-            self.active_timer.stop()
-        else:
-            self._position_active()
-
-    def _active_tick(self):
-        if not self.active_indices:
-            self.active_timer.stop()
-            for frame in self.active_frames.values():
-                frame.hide()
-            return
-        self.active_phase = (self.active_phase + 12) % 360
-        red, green, blue = colorsys.hsv_to_rgb(self.active_phase / 360.0, 0.75, 1.0)
-        color = f"#{int(red * 255):02x}{int(green * 255):02x}{int(blue * 255):02x}"
-        for frame in self.active_frames.values():
-            frame.setStyleSheet(
-                f"QFrame#activeRow {{ border: 2px solid {color}; border-radius: 6px;"
-                f" background: transparent; }}")
-        self._position_active()
-
-    def _position_active(self, *_):
-        for index, frame in list(self.active_frames.items()):
-            if index >= self.table.rowCount():
-                frame.hide()
-                continue
-            item = self.table.item(index, 0)
-            if item is None:
-                frame.hide()
-                continue
-            rect = self.table.visualItemRect(item)
-            viewport = self.table.viewport()
-            if not rect.isValid() or rect.bottom() < 0 or rect.top() > viewport.height():
-                frame.hide()
-                continue
-            frame.setGeometry(0, rect.top(), max(0, viewport.width() - 1), rect.height())
-            frame.show()
-            frame.raise_()
+        if version is None or self.active_versions.get(index) == version:
+            self.active_versions.pop(index, None)
+            self.table.refresh_motion()
 
     def _clear_stat_highlights(self):
-        for frame in self.stat_frames.values():
-            frame.hide()
-            frame.deleteLater()
-        self.stat_frames.clear()
-        self.stat_timer.stop()
+        self.table.set_highlights({})
 
     def _refresh_stat_highlights(self):
-        self._clear_stat_highlights()
         winners = {}
 
         def add(index, col, tip):
@@ -1437,7 +1454,7 @@ class MainWindow(QMainWindow):
         uid_best = None
         for index in range(self.table.rowCount()):
             text = self._cell_text(index, UID_COL)
-            if text.isdigit():
+            if text.isascii() and text.isdigit():
                 value = int(text)
                 if uid_best is None or value > uid_best[0]:
                     uid_best = (value, index)
@@ -1470,51 +1487,12 @@ class MainWindow(QMainWindow):
             add(winrate_best[1], WINRATE_COL, "胜率最高")
 
         for (index, col), tip in winners.items():
-            item = self.table.item(index, col)
-            if item is None:
-                continue
-            item.setToolTip(tip)
-            frame = QFrame(self.table.viewport())
-            frame.setObjectName("statCell")
-            frame.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            self.stat_frames[(index, col)] = frame
-        if self.stat_frames:
-            self.stat_timer.start()
-            self._stat_tick()
-        self._position_stat_highlights()
-
-    def _stat_tick(self):
-        if not self.stat_frames:
-            self.stat_timer.stop()
-            return
-        self.stat_phase = (self.stat_phase + 12) % 360
-        for (index, col), frame in list(self.stat_frames.items()):
-            hue = (self.stat_phase + col * 19) % 360
-            red, green, blue = colorsys.hsv_to_rgb(hue / 360.0, 0.8, 1.0)
-            color = f"#{int(red * 255):02x}{int(green * 255):02x}{int(blue * 255):02x}"
-            frame.setStyleSheet(
-                f"QFrame#statCell {{ border: 2px solid {color}; border-radius: 4px;"
-                f" background: transparent; }}")
-        self._position_stat_highlights()
-
-    def _position_stat_highlights(self, *_):
-        viewport = self.table.viewport()
-        for (index, col), frame in list(self.stat_frames.items()):
-            if index >= self.table.rowCount():
-                frame.hide()
+            if editing == (index, col):
                 continue
             item = self.table.item(index, col)
-            if item is None:
-                frame.hide()
-                continue
-            rect = self.table.visualItemRect(item)
-            if (not rect.isValid() or rect.bottom() < 0 or rect.top() > viewport.height()
-                    or rect.right() < 0 or rect.left() > viewport.width()):
-                frame.hide()
-                continue
-            frame.setGeometry(rect.adjusted(1, 1, -1, -1))
-            frame.show()
-            frame.raise_()
+            if item is not None:
+                item.setToolTip(tip)
+        self.table.set_highlights(winners)
 
     # 单元格编辑 ----------------------------------------------------------
     def _on_cell_clicked(self, row, col):
@@ -1618,7 +1596,11 @@ class MainWindow(QMainWindow):
             self._start_ocr(path)
 
     def _paste_image(self):
-        content = ImageGrab.grabclipboard()
+        try:
+            content = ImageGrab.grabclipboard()
+        except OSError:
+            self._set_status("暂时无法读取剪贴板，请再试一次", error=True)
+            return
         if isinstance(content, list) and content:
             content = content[0]
         if isinstance(content, (Image.Image, str)):
@@ -2321,7 +2303,7 @@ class MainWindow(QMainWindow):
             return
         if decrement:
             self.pending = max(0, self.pending - 1)
-        if self.pending or self.active_indices or not self.query_queue.empty() or not self.busy:
+        if self.pending or self.active_versions or not self.query_queue.empty() or not self.busy:
             return
         self._finish_run(stopped=False)
 
@@ -2454,12 +2436,14 @@ class MainWindow(QMainWindow):
         self.history_list.clear()
         for entry in self.entries:
             rows = entry["rows"]
-            if entry.get("draft"):
-                self.history_list.addItem(f"{entry['time']}   待查询")
-                continue
             ok = sum(1 for row in rows if not row.get("error"))
-            self.history_list.addItem(f"{entry['time']}   {ok}/{len(rows)} 成功")
+            detail = "待查询" if entry.get("draft") else f"{ok}/{len(rows)} 人查询成功"
+            item = QListWidgetItem(f"{entry['time']}\n{detail}")
+            item.setToolTip(f"{entry['time']} · {detail}")
+            self.history_list.addItem(item)
         self.history_list.blockSignals(False)
+        self.history_list.setVisible(bool(self.entries))
+        self.history_empty.setVisible(not self.entries)
         self._update_buttons()
 
     def _on_history_select(self, row):
@@ -2475,7 +2459,6 @@ class MainWindow(QMainWindow):
         self.rows = {}
         self.versions = {}
         self.cell_cache = {}
-        self.flash_tokens = {}
         if self.draft_active:
             self._reset_slots(10)
             self.preview.clear()
@@ -2533,72 +2516,41 @@ class MainWindow(QMainWindow):
 
     # 主题 ----------------------------------------------------------------
     def apply_theme(self, mode=None, accent=None, animate=False):
-        old_pixmap = None
-        veil_center = None
-        to_dark = False
-        if animate and self.isVisible():
-            previous = getattr(self, "_theme_veil", None)
-            if previous is not None:
-                try:
-                    previous.hide()
-                    previous.deleteLater()
-                except RuntimeError:
-                    pass
-                self._theme_veil = None
-            target = mode if mode is not None else self.theme_mode
-            if theme.effective_mode(self.theme_mode) != theme.effective_mode(target):
-                old_pixmap = self.grab()
-                veil_center = self.theme_switch.mapTo(
-                    self, self.theme_switch.rect().center())
-                to_dark = theme.effective_mode(target) == "dark"
-        if mode is not None:
-            self.theme_mode = mode
-        if accent is not None:
-            self.accent = accent
-        self.p = theme.palette(self.theme_mode, self.accent)
-        self.apply_backdrop()
-        app = QApplication.instance()
-        if app is not None:
-            theme.apply(app, self.p)
-        if hasattr(self, "theme_switch"):
-            self.theme_switch.set_palette(self.p)
-            if self.theme_switch.mode() != self.theme_mode:
-                self.theme_switch.set_mode(self.theme_mode)
-        for frame in getattr(self, "active_frames", {}).values():
-            frame.setStyleSheet(
-                "QFrame#activeRow { border: 2px solid %s; border-radius: 6px;"
-                " background: transparent; }" % self.p["accent"])
-        if hasattr(self, "github_btn"):
-            self.github_btn.setIcon(
-                theme.tinted_icon(resource_path("github.png"), self.p["text_dim"]))
-            self.dakanu_btn.setIcon(
-                theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
-            self.web_btn.setIcon(
-                theme.tinted_icon(resource_path("globe.png"), self.p["link"]))
-            self.settings_btn.setIcon(
-                theme.tinted_icon(resource_path("gear.png"), self.p["text_dim"]))
-        for button in (getattr(self, "min_btn", None), getattr(self, "max_btn", None),
-                       getattr(self, "close_btn", None)):
-            if button is not None:
-                button.set_palette(self.p)
-        self._refresh_theme_rows()
-        if hasattr(self, "status_label"):
-            self._set_status(self.status_label.text())
+        target_mode = self.theme_mode if mode is None else mode
+        target_accent = self.accent if accent is None else accent
+        base = theme.palette(target_mode, target_accent)
+        changed = (self.p["mode"], self.p["accent_key"]) != (base["mode"], base["accent_key"])
+        old = self.root.grab() if animate and changed and self.isVisible() and motion_enabled() else None
+        self.theme_mode, self.accent = target_mode, target_accent
+        self.base_palette = base
+        self.apply_backdrop(force=True)
+        self.theme_switch.set_palette(self.p)
+        if self.theme_switch.mode() != self.theme_mode:
+            self.theme_switch.set_mode(self.theme_mode)
+        for button, asset, color in (
+            (self.github_btn, "github.png", "text_dim"),
+            (self.dakanu_btn, "globe.png", "link"),
+            (self.web_btn, "globe.png", "link"),
+            (self.settings_btn, "gear.png", "text_dim"),
+        ):
+            button.setIcon(theme.tinted_icon(resource_path(asset), self.p[color]))
+        for button in (self.min_btn, self.max_btn, self.close_btn):
+            button.set_palette(self.p)
+        self._set_status(self.status_label.text(), self._status_error)
+        self._update_buttons()
         theme.apply_titlebar(self, self.p)
-        if old_pixmap is not None:
-            self._theme_veil = play_veil(self, old_pixmap, veil_center, to_dark)
+        if old is not None:
+            origin = self.theme_switch.mapTo(self.root, self.theme_switch.selected_center())
+            transition(self.root, old, 430, QPointF(origin))
 
-    def apply_backdrop(self):
-        """有背景图时把卡片改成半透明并重画背景，没有时恢复默认外观。"""
-        if not hasattr(self, "root"):
-            return
+    def apply_backdrop(self, force=False):
         on = backdrop.has_background()
-        if on:
-            self.root.set_backdrop(self.background_blur, self.background_dim)
-        else:
-            self.root.set_backdrop(None, 0)
-        self.p = theme.glass(self.p, on)
-        self.p["glass"] = on
+        self.root.set_backdrop(self.background_blur if on else None, self.background_dim)
+        if force or on != self.p.get("glass", False):
+            self.p = theme.glass(self.base_palette, on)
+            self.p["glass"] = on
+            theme.apply(QApplication.instance(), self.p)
+            self._refresh_theme_rows()
         self.root.update()
 
     def preview_theme(self, mode, accent):
@@ -2609,9 +2561,6 @@ class MainWindow(QMainWindow):
         self.background_blur = blur
         self.background_dim = dim
         self.apply_backdrop()
-        app = QApplication.instance()
-        if app is not None:
-            theme.apply(app, self.p)
 
     def _on_theme_switch(self, mode):
         self.apply_theme(mode, self.accent, animate=True)
@@ -2627,13 +2576,12 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "table"):
             return
         for index in range(self.table.rowCount()):
+            status = self._cell_text(index, STATUS_COL) or None
             row = self.rows.get(index)
-            if row is not None:
-                self._set_row(index, row)
-            else:
-                status = self._cell_text(index, STATUS_COL) or None
-                self._set_row(index, {"name": self._cell_text(index, NAME_COL),
-                                      "uid": self._cell_text(index, UID_COL)}, status)
+            if row is None:
+                row = {"name": self._cell_text(index, NAME_COL),
+                       "uid": self._cell_text(index, UID_COL)}
+            self._set_row(index, row, status)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2646,7 +2594,9 @@ class MainWindow(QMainWindow):
         original = (self.theme_mode, self.accent)
         original_background = (self.background_blur, self.background_dim)
         dialog = SettingsDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if accepted:
             config = settings.load()
             recognizer.set_custom_fixes(config.get("ocr_fixes"))
             self.minimize_to_tray = config["minimize_to_tray"]

@@ -4,9 +4,9 @@ import sys
 from pathlib import Path
 from string import Template
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import (
-    QColor, QGuiApplication, QIcon, QPainter, QPalette, QPen, QPixmap,
+    QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap,
 )
 
 MODES = ("system", "light", "dark")
@@ -61,65 +61,61 @@ def palette(mode, accent_key):
     base = chosen["base"]
     if mode == "dark":
         values = {
-            "bg_top": "#1E2024", "bg_bottom": "#16171A",
-            "card": "#25272C", "card_border": "#34373E", "sidebar_bg": "#1B1D21",
-            "text": "#E9EBEF", "text_dim": "#969BA6", "title": "#FFFFFF",
-            "status_text": "#C8CCD4", "checkbox_text": "#C8CCD4",
-            "input_bg": "#2B2E34", "input_border": "#42464F",
-            "button_bg": "#2C2F35", "button_hover": "#383C44",
-            "button_pressed": "#434852", "button_border": "#3D4149",
-            "disabled_text": "#6B7079", "disabled_bg": "#26282D",
-            "ghost_hover": "#2E3138",
+            "bg_top": "#111B2C", "bg_bottom": "#0B1220",
+            "card": "#172235", "card_border": "#2A3A51", "sidebar_bg": "#101A2B",
+            "text": "#ECF2FB", "text_dim": "#A1B0C6", "title": "#FFFFFF",
+            "status_text": "#C4D1E4", "checkbox_text": "#C4D1E4",
+            "input_bg": "#1B293E", "input_border": "#3A4C65",
+            "button_bg": "#1C2A40", "button_hover": "#293C56",
+            "button_pressed": "#334A68", "button_border": "#34465E",
+            "disabled_text": "#8190A6", "disabled_bg": "#172337",
+            "ghost_hover": "#24344D",
             "danger": "#FF8A99", "success": "#6CCB5F", "warn": "#FFD56B",
-            "list_bg": "#1F2126", "list_hover": "#2E3138",
-            "table_bg": "#1F2126", "table_alt": "#232629",
-            "header_bg": "#25272C", "header_border": "#353942", "header_text": "#B9BEC8",
-            "preview_bg": "#1C1E22", "scroll": "#4E535C", "scroll_hover": "#666C77",
-            "dialog_bg": "#1F2126", "msg_bg": "#25272C",
-            "tooltip_bg": "#2E3138", "tooltip_text": "#FFFFFF", "tooltip_border": "#42464F",
-            "menu_bg": "#25272C", "menu_border": "#42464F", "nav_hover": "#2B2E35",
-            "link": base, "segment_bg": "#2A2D33",
-            "segment_indicator": _mix("#2A2D33", base, 0.35),
-            "nav_selected": _mix("#1F2126", base, 0.22), "nav_selected_text": "#FFFFFF",
-            "selected": _mix("#1F2126", base, 0.24), "selected_text": "#FFFFFF",
-            "accent_disabled_bg": _mix("#26282D", base, 0.16),
-            "accent_disabled_text": "#6E7B82",
-            "tier": {"low": "#8B909B", "mid": "#E9EBEF", "high": "#7CC4FF",
+            "list_bg": "#111C2E", "list_hover": "#24344D",
+            "table_bg": "#111C2E", "table_alt": "#142135",
+            "header_bg": "#172235", "header_border": "#2B3C55", "header_text": "#B5C6DD",
+            "preview_bg": "#101A2B", "scroll": "#435773", "scroll_hover": "#627A9B",
+            "dialog_bg": "#111C2E", "msg_bg": "#172235",
+            "tooltip_bg": "#24344D", "tooltip_text": "#FFFFFF", "tooltip_border": "#3A4C65",
+            "menu_bg": "#172235", "menu_border": "#3A4C65", "nav_hover": "#23334B",
+            "link": base, "segment_bg": "#1B293E",
+            "segment_indicator": _mix("#1B293E", base, 0.35),
+            "nav_selected": _mix("#111C2E", base, 0.22), "nav_selected_text": "#FFFFFF",
+            "selected": _mix("#111C2E", base, 0.24), "selected_text": "#FFFFFF",
+            "accent_disabled_bg": _mix("#172337", base, 0.16),
+            "accent_disabled_text": "#869BB1",
+            "tier": {"low": "#9EACC3", "mid": "#ECF2FB", "high": "#7CC4FF",
                      "apex": "#B79CFF", "peak": "#F5C451"},
-            "flash": ["#3b2f6b", "#2c3f8f", "#1f6f6a", "#5c6420",
-                      "#8a4322", "#7a2450", "#4d247a"],
         }
         values["accent_hover"] = QColor(base).lighter(108).name()
         values["accent_pressed"] = QColor(base).darker(112).name()
     else:
         values = {
-            "bg_top": "#F7F8FA", "bg_bottom": "#EDEFF3",
-            "card": "#FFFFFF", "card_border": "#E1E5EB", "sidebar_bg": "#F2F4F7",
-            "text": "#1F2328", "text_dim": "#6B7280", "title": "#101318",
-            "status_text": "#565C66", "checkbox_text": "#3A3F47",
-            "input_bg": "#FFFFFF", "input_border": "#D5DAE1",
-            "button_bg": "#FFFFFF", "button_hover": "#F2F5F8",
-            "button_pressed": "#E7EBF0", "button_border": "#D5DAE1",
-            "disabled_text": "#A5ABB4", "disabled_bg": "#F2F4F7",
-            "ghost_hover": "#ECEFF3",
-            "danger": "#D9435A", "success": "#2E8B3D", "warn": "#B7791F",
-            "list_bg": "#FFFFFF", "list_hover": "#F1F4F8",
-            "table_bg": "#FFFFFF", "table_alt": "#FAFBFC",
-            "header_bg": "#F6F8FA", "header_border": "#E3E7ED", "header_text": "#59606B",
-            "preview_bg": "#F8FAFC", "scroll": "#C3C9D2", "scroll_hover": "#A5ACB6",
-            "dialog_bg": "#F5F7F9", "msg_bg": "#FFFFFF",
-            "tooltip_bg": "#FFFFFF", "tooltip_text": "#1F2328", "tooltip_border": "#D5DAE1",
-            "menu_bg": "#FFFFFF", "menu_border": "#D5DAE1", "nav_hover": "#E9EDF2",
-            "link": QColor(base).darker(118).name(), "segment_bg": "#EBEEF2",
-            "segment_indicator": _mix("#EBEEF2", base, 0.35),
-            "nav_selected": _mix("#F2F4F7", base, 0.22), "nav_selected_text": "#101318",
-            "selected": _mix("#FFFFFF", base, 0.20), "selected_text": "#101318",
-            "accent_disabled_bg": _mix("#EDF0F4", base, 0.18),
-            "accent_disabled_text": "#9AA1AB",
-            "tier": {"low": "#878E9A", "mid": "#1F2328", "high": "#1A6FD6",
+            "bg_top": "#F5F8FD", "bg_bottom": "#E9F0F8",
+            "card": "#FFFFFF", "card_border": "#D6E1EF", "sidebar_bg": "#EEF3FA",
+            "text": "#17263A", "text_dim": "#52657D", "title": "#0F1E32",
+            "status_text": "#495E78", "checkbox_text": "#394D65",
+            "input_bg": "#FFFFFF", "input_border": "#C8D6E8",
+            "button_bg": "#FFFFFF", "button_hover": "#EDF4FC",
+            "button_pressed": "#DFEAF8", "button_border": "#C8D6E8",
+            "disabled_text": "#79899D", "disabled_bg": "#EEF3FA",
+            "ghost_hover": "#E6EFFA",
+            "danger": "#B92D49", "success": "#21753D", "warn": "#905900",
+            "list_bg": "#FFFFFF", "list_hover": "#EDF4FC",
+            "table_bg": "#FFFFFF", "table_alt": "#FAFCFF",
+            "header_bg": "#F2F6FC", "header_border": "#DCE6F3", "header_text": "#455D79",
+            "preview_bg": "#F3F7FC", "scroll": "#AFBFD3", "scroll_hover": "#869DBA",
+            "dialog_bg": "#F1F5FB", "msg_bg": "#FFFFFF",
+            "tooltip_bg": "#FFFFFF", "tooltip_text": "#17263A", "tooltip_border": "#C8D6E8",
+            "menu_bg": "#FFFFFF", "menu_border": "#C8D6E8", "nav_hover": "#E4EDF9",
+            "link": _mix("#102946", base, 0.35), "segment_bg": "#DFE9F6",
+            "segment_indicator": _mix("#DFE9F6", base, 0.35),
+            "nav_selected": _mix("#EEF3FA", base, 0.22), "nav_selected_text": "#0F1E32",
+            "selected": _mix("#FFFFFF", base, 0.20), "selected_text": "#0F1E32",
+            "accent_disabled_bg": _mix("#E6EDF7", base, 0.18),
+            "accent_disabled_text": "#657A95",
+            "tier": {"low": "#5E728D", "mid": "#17263A", "high": "#1A6FD6",
                      "apex": "#6F45D8", "peak": "#A67200"},
-            "flash": ["#EEE8FF", "#E2EDFF", "#DDF6EF", "#F3F6DC",
-                      "#FFEBDD", "#FFE3EE", "#ECE4FF"],
         }
         values["accent_hover"] = QColor(base).darker(106).name()
         values["accent_pressed"] = QColor(base).darker(114).name()
@@ -130,6 +126,7 @@ def palette(mode, accent_key):
         "accent_key": chosen["key"],
         "mode": mode,
         "is_dark": mode == "dark",
+        "accent_tint": _mix(values["card"], base, 0.17 if mode == "dark" else 0.15),
         "titlebar_bg": values["bg_top"],
         "titlebar_text": values["title"],
         "titlebar_border": values["card_border"],
@@ -163,18 +160,14 @@ def _alpha(hex_color, opacity):
 def glass(pal, on=False):
     """铺了背景图之后，卡片和控件改成半透明，让背景透出来。
 
-    没有背景图时原样返回，保证默认界面和以前一模一样。
     """
     if not on:
         return dict(pal)
     values = dict(pal)
     card = pal["card"]
     values.update({
-        # 深色下 0.72 才刚好能读，浅色下 0.80 保住白底的通透感
-        "card": _alpha(card, 0.72 if pal["is_dark"] else 0.80),
+            "card": _alpha(card, 0.86 if pal["is_dark"] else 0.90),
         "card_border": _alpha(pal["card_border"], 0.85),
-        "bg_top": _alpha(pal["bg_top"], 0.0),
-        "bg_bottom": _alpha(pal["bg_bottom"], 0.0),
         "sidebar_bg": _alpha(pal["sidebar_bg"], 0.66),
         "list_bg": _alpha(pal["list_bg"], 0.55),
         "list_hover": _alpha(pal["list_hover"], 0.72),
@@ -205,31 +198,35 @@ def glass(pal, on=False):
 
 QSS = Template("""
 QWidget { color: $text; font-family: "Microsoft YaHei UI", "Segoe UI"; }
-QWidget#root { background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1,
-                                           stop:0 $bg_top, stop:1 $bg_bottom);
-               border: 1px solid $root_border; }
-QLabel#title { font-size: 24px; font-weight: 600; color: $title; }
-QLabel#desc { font-size: 12px; color: $text_dim; }
-QLabel#section { font-size: 13px; font-weight: 600; color: $text; }
-QLabel#hint { font-size: 12px; color: $text_dim; }
-QLabel#legend { font-size: 12px; color: $text_dim; }
+QLabel#title { font-size: 20px; font-weight: 700; color: $title; }
+QLabel#section { font-size: 15px; font-weight: 700; color: $title; }
+QLabel#hint, QLabel#legend, QLabel#credit, QLabel#version { font-size: 12px; color: $text_dim; }
+QLabel#tag { color: $link; background: $accent_tint; border-radius: 6px;
+             padding: 4px 8px; font-size: 11px; font-weight: 600; }
 QLabel#legendTop { background: $team_top_bar; border-radius: 2px; }
 QLabel#legendBottom { background: $team_bottom_bar; border-radius: 2px; }
-QLabel#credit { font-size: 12px; color: $text_dim; }
 QLabel#footerStatus { font-size: 12px; color: $status_text; }
-QLabel#version { font-size: 12px; color: $text_dim; }
-QFrame#iconBadge { background: $card; border: 1px solid $card_border; border-radius: 13px; }
-QFrame#toolbarDivider { background: $card_border; border: 0; }
-QFrame#card, QFrame#footer { background: $card; border: 1px solid $card_border; border-radius: 12px; }
+QLabel#emptyHistory { color: $text_dim; font-size: 12px; }
+QFrame#card, QFrame#importBar, QFrame#historyCard, QFrame#outputCard {
+    background: $card; border: 1px solid $card_border; border-radius: 12px;
+}
+QFrame#historyCard { background: $sidebar_bg; }
+QFrame#footer { border: 0; border-top: 1px solid $card_border; background: $sidebar_bg;
+               border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }
 QSplitter::handle { background: $card_border; border-radius: 2px; }
-QSplitter::handle:hover { background: $accent; }
-QSplitter#bodySplit::handle:horizontal { margin: 48px 4px; }
-QSplitter#mainSplit::handle:vertical { margin: 4px 48px; }
-QSplitter#analysisSplit::handle:horizontal { margin: 40px 3px; }
+QSplitter::handle:hover, QSplitter::handle:pressed { background: $link; }
+QSplitter#bodySplit::handle:horizontal { margin: 45px 4px; }
+QSplitter#mainSplit::handle:vertical { margin: 3px 42px; }
+QSplitter#analysisSplit::handle:horizontal { margin: 18px 4px; }
 QPushButton { background: $button_bg; color: $text; border: 1px solid $button_border;
-              border-radius: 7px; padding: 0 14px; min-height: 32px; font-size: 13px; }
+              border-radius: 8px; padding: 0 12px; min-height: 32px; font-size: 13px; }
 QPushButton:hover { background: $button_hover; border-color: $input_border; }
 QPushButton:pressed { background: $button_pressed; }
+QPushButton:focus { border-color: $link; }
+QPushButton[kind="subtle"] { background: $accent_tint; color: $link;
+                             border-color: $card_border; font-weight: 600; }
+QPushButton[kind="subtle"]:hover { border-color: $link; }
+QPushButton[kind="subtle"]:disabled { color: $disabled_text; background: $disabled_bg; }
 QPushButton:disabled { color: $disabled_text; background: $disabled_bg; border-color: $card_border; }
 QPushButton[kind="primary"] { background: $accent; color: $accent_ink; border: 0;
                               font-weight: 600; padding: 0 20px; }
@@ -255,7 +252,8 @@ QPushButton[kind="win"] { background: transparent; border: 0; color: $text_dim; 
 QPushButton[kind="win"]:hover { background: $ghost_hover; color: $title; }
 QPushButton[kind="winClose"] { background: transparent; border: 0; color: $text_dim; padding: 0;
                                min-height: 24px; border-radius: 5px; font-size: 14px; }
-QPushButton[kind="winClose"]:hover { background: #E81123; color: #FFFFFF; }
+QPushButton[kind="winClose"]:hover { background: #BE314D; color: #FFFFFF; }
+QPushButton[kind="winClose"]:pressed { background: #A82540; }
 QPushButton[kind="danger"] { color: $danger; }
 QPushButton[kind="danger"]:disabled { color: $disabled_text; }
 QPushButton[kind="icon"] { background: transparent; border: 0; padding: 0;
@@ -269,7 +267,11 @@ QCheckBox:disabled { color: $disabled_text; }
 QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px;
                        background: $input_bg; border: 1px solid $input_border; }
 QCheckBox::indicator:hover { border-color: $text_dim; }
-QCheckBox::indicator:checked { background: $accent; border-color: $accent; }
+QCheckBox::indicator:checked { background: $accent; border-color: $accent;
+                                image: url("$check"); }
+QCheckBox::indicator:disabled { background: $disabled_bg; border-color: $card_border; }
+QCheckBox::indicator:checked:disabled { background: $accent_disabled_bg; }
+QCheckBox:focus { color: $link; }
 QSlider::groove:horizontal { background: $input_border; border-radius: 3px; height: 6px; }
 QSlider::sub-page:horizontal { background: $accent; border-radius: 3px; height: 6px; }
 QSlider::handle:horizontal { background: $title; border: 2px solid $accent; border-radius: 8px;
@@ -286,6 +288,12 @@ QListWidget { background: $list_bg; border: 1px solid $card_border; border-radiu
               padding: 5px; outline: none; font-size: 12px; }
 QListWidget::item { padding: 10px 9px; border-radius: 7px; color: $text_dim;
                     border-left: 3px solid transparent; }
+QListWidget#historyList { background: transparent; border: 0; padding: 0; }
+QListWidget#historyList::item { padding: 9px 8px; margin-bottom: 4px;
+                              background: $card; border: 1px solid $card_border; }
+QListWidget#historyList::item:hover { background: $list_hover; }
+QListWidget#historyList::item:selected { background: $selected; color: $selected_text;
+                                       border-left: 3px solid $link; }
 QListWidget::item:hover { background: $list_hover; color: $text; }
 QListWidget::item:selected { background: $selected; color: $selected_text;
                              border-left: 3px solid $accent; }
@@ -293,9 +301,9 @@ QTableWidget { background: $table_bg; alternate-background-color: $table_alt; bo
                border-radius: 10px; gridline-color: transparent;
                selection-background-color: $selected; selection-color: $selected_text;
                font-size: 13px; }
-QTableWidget::item { padding: 0 8px; }
+QTableWidget::item { padding: 0 5px; border-bottom: 1px solid $header_border; }
 QTableWidget::item:selected { background: $selected; color: $selected_text; }
-QHeaderView::section { background: $header_bg; color: $header_text; padding: 9px 6px;
+QHeaderView::section { background: $header_bg; color: $header_text; padding: 7px 4px;
                        border: 0; border-right: 1px solid $header_border;
                        border-bottom: 1px solid $header_border;
                        font-size: 12px; font-weight: 600; }
@@ -338,10 +346,10 @@ QListWidget#settingsNav::item:selected { background: $nav_selected;
                                          color: $nav_selected_text; }
 QScrollArea#settingsScroll { background: transparent; border: 0; }
 QWidget#settingsPage { background: transparent; }
-QLabel#pageTitle { font-size: 22px; font-weight: 600; color: $title; }
+QLabel#pageTitle { font-size: 26px; font-weight: 700; color: $title; }
 QLabel#pageDesc { font-size: 12px; color: $text_dim; }
 QFrame#settingsCard { background: $card; border: 1px solid $card_border; border-radius: 10px; }
-QLabel#settingsSection { font-size: 13px; font-weight: 600; color: $text; }
+QLabel#settingsSection { font-size: 14px; font-weight: 600; color: $text; }
 QLabel#fieldLabel { font-size: 13px; color: $text_dim; }
 QLineEdit#settingsField { background: $input_bg; border: 1px solid $input_border;
                           border-radius: 5px; padding: 0 10px; min-height: 34px;
@@ -358,6 +366,10 @@ QComboBox#settingsCombo QAbstractItemView { background: $input_bg; color: $text;
                                             selection-background-color: $selected;
                                             selection-color: $selected_text;
                                             outline: none; }
+QPushButton#themeCard { background: $preview_bg; border: 1px solid $card_border;
+                        border-radius: 10px; padding: 0; min-height: 106px; max-height: 106px; }
+QPushButton#themeCard:hover { border-color: $link; }
+QPushButton#themeCard:checked { background: $accent_tint; border-color: $link; }
 QLabel#settingsStatus { font-size: 12px; color: $text_dim; }
 QLabel#backgroundPreview { background: $preview_bg; border: 1px solid $card_border;
                            border-radius: 8px; color: $text_dim; font-size: 12px; }
@@ -375,7 +387,7 @@ def _resource(name):
 def build_qss(pal):
     values = dict(pal)
     values["chevron"] = _resource("chevron.png")
-    values["root_border"] = _alpha(pal["card_border"], 0.0 if pal.get("glass") else 1.0)
+    values["check"] = _resource("check.png")
     return QSS.substitute(values)
 
 
@@ -469,81 +481,45 @@ def apply_titlebar(widget, pal):
         pass
 
 
-def mode_preview(mode, accent_key, width=156, height=86):
-    """设置页里的主题预览小图。"""
-    scale = 2
-    pixmap = QPixmap(width * scale, height * scale)
+def mode_preview(mode, accent_key, width=120, height=70, scale=1.0):
+    """缩略图使用与首页相同的布局比例和队伍配色。"""
+    pixmap = QPixmap(round(width * scale), round(height * scale))
     pixmap.setDevicePixelRatio(scale)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.scale(scale, scale)
-    rect = QRectF(0.5, 0.5, width - 1, height - 1)
+    painter.scale(width / 120, height / 70)
     light = palette("light", accent_key)
     dark = palette("dark", accent_key)
-    chosen = light if mode == "light" else dark
+
+    def block(x, y, w, h, color, radius=2):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        painter.drawRoundedRect(QRectF(x, y, w, h), radius, radius)
 
     def scene(pal, clip):
         painter.save()
         painter.setClipRect(clip)
-        painter.fillRect(rect, QColor(pal["bg_top"]))
-
-        bar = QRectF(rect.x(), rect.y(), rect.width(), 11)
-        painter.fillRect(bar, QColor(pal["header_bg"]))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(pal["text_dim"]))
-        for index in range(3):
-            painter.drawEllipse(QRectF(rect.x() + 7 + index * 7, rect.y() + 4.5, 2.2, 2.2))
-
-        sidebar = QRectF(rect.x(), rect.y() + 11, rect.width() * 0.27, rect.height() - 11)
-        painter.fillRect(sidebar, QColor(pal["sidebar_bg"]))
-        painter.setPen(QPen(QColor(pal["card_border"]), 1))
-        painter.drawLine(QPointF(sidebar.right(), sidebar.top()),
-                         QPointF(sidebar.right(), sidebar.bottom()))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(pal["selected"]))
-        painter.drawRoundedRect(QRectF(sidebar.x() + 6, sidebar.y() + 8,
-                                       sidebar.width() - 12, 9), 3, 3)
-        painter.setBrush(QColor(pal["text_dim"]))
-        for index in range(3):
-            painter.drawRoundedRect(
-                QRectF(sidebar.x() + 6, sidebar.y() + 25 + index * 9,
-                       sidebar.width() - 14 - index * 3, 3), 1.5, 1.5)
-
-        card = QRectF(rect.x() + rect.width() * 0.34, rect.y() + 22,
-                      rect.width() * 0.58, rect.height() - 33)
-        painter.setPen(QPen(QColor(pal["card_border"]), 1))
-        painter.setBrush(QColor(pal["card"]))
-        painter.drawRoundedRect(card, 5, 5)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(pal["text"]))
-        painter.drawRoundedRect(QRectF(card.x() + 9, card.y() + 9,
-                                       card.width() * 0.46, 4), 2, 2)
-        painter.setBrush(QColor(pal["text_dim"]))
-        painter.drawRoundedRect(QRectF(card.x() + 9, card.y() + 20,
-                                       card.width() * 0.72, 3), 1.5, 1.5)
-        painter.drawRoundedRect(QRectF(card.x() + 9, card.y() + 28,
-                                       card.width() * 0.55, 3), 1.5, 1.5)
-        painter.setBrush(QColor(pal["accent"]))
-        painter.drawRoundedRect(QRectF(card.x() + 9, card.bottom() - 17,
-                                       card.width() * 0.32, 9), 3, 3)
-        painter.setBrush(QColor(pal["button_hover"]))
-        painter.drawRoundedRect(QRectF(card.x() + card.width() * 0.45,
-                                       card.bottom() - 17,
-                                       card.width() * 0.22, 9), 3, 3)
+        block(0, 0, 120, 70, pal["bg_bottom"], 5)
+        block(6, 6, 8, 6, pal["accent"])
+        block(18, 7, 30, 4, pal["text_dim"])
+        block(6, 17, 108, 11, pal["card"], 3)
+        block(12, 21, 18, 3, pal["text_dim"])
+        block(82, 19, 27, 7, pal["accent"])
+        block(6, 32, 24, 32, pal["sidebar_bg"], 3)
+        block(10, 37, 16, 6, pal["accent_tint"])
+        block(34, 32, 80, 32, pal["card"], 3)
+        block(39, 36, 70, 5, pal["header_bg"])
+        block(39, 44, 70, 6, pal["team_top"])
+        block(39, 53, 70, 6, pal["team_bottom"])
+        block(39, 44, 2, 6, pal["team_top_bar"])
+        block(39, 53, 2, 6, pal["team_bottom_bar"])
         painter.restore()
 
     if mode == "system":
-        half = rect.width() / 2
-        scene(light, QRectF(rect.x(), rect.y(), half, rect.height()))
-        scene(dark, QRectF(rect.x() + half, rect.y(), half, rect.height()))
-        painter.setPen(QPen(QColor(light["card_border"]), 1))
-        painter.drawLine(QPointF(rect.x() + half, rect.y() + 2),
-                         QPointF(rect.x() + half, rect.bottom() - 2))
+        scene(light, QRectF(0, 0, 60, 70))
+        scene(dark, QRectF(60, 0, 60, 70))
     else:
-        scene(chosen, rect)
-    painter.setPen(QPen(QColor(chosen["card_border"]), 1))
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawRoundedRect(rect, 6, 6)
+        scene(light if mode == "light" else dark, QRectF(0, 0, 120, 70))
     painter.end()
     return pixmap

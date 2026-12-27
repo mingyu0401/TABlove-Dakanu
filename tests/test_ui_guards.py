@@ -36,11 +36,12 @@ class EditingGuardTest(unittest.TestCase):
         self.assertIn("if editing == (index, col):", body)
         self.assertIn("continue", body)
 
-    def test_flash_and_restore_skip_editing_cell(self):
-        for name in ("_flash_row", "_restore_row"):
-            body = APP_SOURCE.split(f"def {name}(", 1)[1].split("\n    def ", 1)[0]
-            self.assertIn("_editing_cell()", body, name)
-            self.assertIn("continue", body, name)
+    def test_row_effects_paint_over_viewport_without_mutating_items(self):
+        table = APP_SOURCE.split("class _Table(", 1)[1].split("\ndef _team_legend", 1)[0]
+        self.assertIn("QPainter(viewport)", table)
+        self.assertIn("self.window._editing_cell()", table)
+        self.assertNotIn("setBackground(", table)
+        self.assertNotIn("setData(", table)
 
     def test_stat_highlights_skip_editing_cell(self):
         body = APP_SOURCE.split("def _refresh_stat_highlights(", 1)[1].split("\n    def ", 1)[0]

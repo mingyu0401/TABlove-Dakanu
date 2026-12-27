@@ -3,14 +3,14 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath, QPixmap,
+    QDesktopServices, QGuiApplication, QIcon, QPainter, QPainterPath,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-    QScrollArea, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 import backdrop
@@ -21,9 +21,10 @@ import sounds
 import storage
 import theme
 from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, VERSION
-from theme_widgets import ColorSwatches, ThemeModeCards, play_veil
+from motion import AnimatedButton, AnimatedStack, motion_enabled, transition
+from theme_widgets import ColorSwatches, ThemeModeCards
 
-BACKGROUND_PREVIEW_HEIGHT = 132  # 外观页里背景预览的高度，宽度跟着页面走
+BACKGROUND_PREVIEW_HEIGHT = 120  # 外观页里背景预览的高度，宽度跟着页面走
 
 
 def _resource(name):
@@ -58,7 +59,8 @@ class _BackgroundPreview(QLabel):
         if not backdrop.has_background():
             super().paintEvent(event)
             return
-        pixmap = backdrop.preview(self.width(), self.height(), self._blur, self._dim)
+        pixmap = backdrop.preview(
+            self.width(), self.height(), self._blur, self._dim, self.devicePixelRatioF())
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setClipPath(_rounded(self.rect().adjusted(1, 1, -1, -1), 7))
@@ -89,11 +91,14 @@ class SettingsDialog(QDialog):
         self._status_text = "尚未测试连接"
         self._status_kind = "muted"
         self._busy = False
-        self._background_saved = backdrop.snapshot()
         self.setWindowTitle("设置")
         self.setModal(True)
-        self.resize(880, 600)
-        self.setMinimumSize(840, 540)
+        self.resize(870, min(710, self.screen().availableGeometry().height() - 40))
+        self.setMinimumSize(710, 480)
+        self._background_timer = QTimer(self)
+        self._background_timer.setSingleShot(True)
+        self._background_timer.setInterval(35)
+        self._background_timer.timeout.connect(self._apply_background_preview)
 
         self._bridge = _Bridge()
         self._bridge.models_ready.connect(self._on_models)
@@ -103,6 +108,7 @@ class SettingsDialog(QDialog):
 
         self._build()
         self._load_fields()
+        self.bg_preview.set_values(self.blur_slider.value(), self.dim_slider.value())
         self._apply_palette(self._pal)
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
@@ -114,7 +120,7 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.stack = QStackedWidget()
+        self.stack = AnimatedStack()
         self.stack.addWidget(self._appearance_page())
         self.stack.addWidget(self._general_page())
         self.stack.addWidget(self._llm_page())
@@ -125,7 +131,7 @@ class SettingsDialog(QDialog):
         content = QWidget()
         content.setObjectName("settingsContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(28, 22, 28, 16)
+        layout.setContentsMargins(24, 22, 22, 16)
         layout.setSpacing(12)
         layout.addWidget(self.stack, 1)
         layout.addWidget(self._footer())
@@ -134,33 +140,26 @@ class SettingsDialog(QDialog):
     def _sidebar(self):
         side = QFrame()
         side.setObjectName("settingsSidebar")
-        side.setFixedWidth(210)
+        side.setFixedWidth(172)
         layout = QVBoxLayout(side)
-        layout.setContentsMargins(18, 20, 18, 14)
+        layout.setContentsMargins(12, 20, 12, 14)
         layout.setSpacing(12)
 
         brand = QHBoxLayout()
         brand.setSpacing(9)
         icon = QLabel()
-        pixmap = QIcon(str(_resource("DakanuQuery.ico"))).pixmap(64, 64)
-        if not pixmap.isNull():
-            icon.setPixmap(pixmap.scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatio,
-                                         Qt.TransformationMode.SmoothTransformation))
-        titles = QVBoxLayout()
-        titles.setSpacing(1)
-        name = QLabel(APP_NAME)
+        icon.setPixmap(QIcon(str(_resource("DakanuQuery.ico"))).pixmap(
+            QSize(26, 26), self.devicePixelRatioF()))
+        name = QLabel("设置")
         name.setObjectName("sidebarBrand")
-        sub = QLabel("设置")
-        sub.setObjectName("sidebarHint")
-        titles.addWidget(name)
-        titles.addWidget(sub)
         brand.addWidget(icon)
-        brand.addLayout(titles)
+        brand.addWidget(name)
         brand.addStretch(1)
         layout.addLayout(brand)
 
         self.nav = QListWidget()
         self.nav.setObjectName("settingsNav")
+        self.nav.setAccessibleName("设置页面")
         for text in ("外观", "通用", "LLM 识别", "关于"):
             self.nav.addItem(text)
         self.nav.setCurrentRow(0)
@@ -249,6 +248,7 @@ class SettingsDialog(QDialog):
         self.blur_value.setAlignment(Qt.AlignmentFlag.AlignRight
                                      | Qt.AlignmentFlag.AlignVCenter)
         self.blur_slider = QSlider(Qt.Orientation.Horizontal)
+        self.blur_slider.setAccessibleName("背景模糊度")
         self.blur_slider.setRange(0, 100)
         self.blur_slider.valueChanged.connect(self._on_background_changed)
         self.dim_value = QLabel()
@@ -257,6 +257,7 @@ class SettingsDialog(QDialog):
         self.dim_value.setAlignment(Qt.AlignmentFlag.AlignRight
                                     | Qt.AlignmentFlag.AlignVCenter)
         self.dim_slider = QSlider(Qt.Orientation.Horizontal)
+        self.dim_slider.setAccessibleName("背景加暗程度")
         self.dim_slider.setRange(0, 100)
         self.dim_slider.valueChanged.connect(self._on_background_changed)
         for title, slider, value in (("模糊度", self.blur_slider, self.blur_value),
@@ -270,40 +271,37 @@ class SettingsDialog(QDialog):
             line.addWidget(value)
             card_layout.addLayout(line)
 
-        hint = QLabel("背景按“铺满窗口、不拉伸”显示，多余部分居中裁掉；"
-                      "默认模糊 20%、加暗 20%。设置里取消会恢复成原来的样子。")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        card_layout.addWidget(hint)
         return card
 
     def _refresh_background(self):
         self.blur_value.setText(f"{self.blur_slider.value()}%")
         self.dim_value.setText(f"{self.dim_slider.value()}%")
         self.bg_clear_btn.setEnabled(backdrop.has_background())
-        self.bg_preview.set_values(self.blur_slider.value(), self.dim_slider.value())
 
     def _on_background_changed(self, *_):
         self._refresh_background()
         self._preview_background()
 
     def _preview_background(self):
+        self._background_timer.start()
+
+    def _apply_background_preview(self):
+        self.bg_preview.set_values(self.blur_slider.value(), self.dim_slider.value())
         parent = self.parent()
         if hasattr(parent, "preview_background"):
             parent.preview_background(self.blur_slider.value(), self.dim_slider.value())
 
     def _choose_background(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择主页背景", "", backdrop.FILE_FILTER)
-        if path and not backdrop.store(path):
-            self._set_status("背景图保存失败，请换一个位置再试", "error")
+        if path and not backdrop.stage(path):
+            self._set_status("无法读取这张图片，请选择另一张图片", "error")
             self.nav.setCurrentRow(0)
             return
         self._refresh_background()
         self._preview_background()
 
     def _clear_background(self):
-        backdrop.clear()
+        backdrop.stage_clear()
         self.blur_slider.setValue(settings.DEFAULT_BACKGROUND_BLUR)
         self.dim_slider.setValue(settings.DEFAULT_BACKGROUND_DIM)
         self._refresh_background()
@@ -314,18 +312,7 @@ class SettingsDialog(QDialog):
         card, card_layout = self._card()
         card_layout.addWidget(self._section("窗口"))
         self.tray_box = QCheckBox("关闭时最小化到托盘")
-        check_icon = _resource("check.png")
-        if check_icon.exists():
-            self.tray_box.setStyleSheet(
-                'QCheckBox::indicator:checked { image: url("%s"); }'
-                % str(check_icon).replace("\\", "/"))
-        hint = QLabel("勾选后点右上角 ✕ 会收进系统托盘，点 − 仍然只最小化到任务栏；"
-                      "双击托盘图标恢复窗口。")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        card_layout.addWidget(self.tray_box)
-        card_layout.addWidget(hint)
-        layout.addWidget(card)
+
 
         card, card_layout = self._card()
         card_layout.addWidget(self._section("提示音"))
@@ -711,37 +698,25 @@ class SettingsDialog(QDialog):
             self._preview()
 
     def _preview(self, *_):
-        previous = getattr(self, "_theme_veil", None)
-        if previous is not None:
-            try:
-                previous.hide()
-                previous.deleteLater()
-            except RuntimeError:
-                pass
-            self._theme_veil = None
         mode = self.mode_cards.mode()
         accent = self.swatches.accent()
-        old_effective = theme.effective_mode(self._mode)
-        new_effective = theme.effective_mode(mode)
-        old_pixmap = None
-        center = None
-        if self.isVisible() and old_effective != new_effective:
-            old_pixmap = self.grab()
-            center = self.mode_cards.selected_center(self)
+        pal = theme.palette(mode, accent)
+        mode_changed = pal["mode"] != self._pal["mode"]
+        accent_changed = pal["accent_key"] != self._pal["accent_key"]
+        old = self.grab() if (self.isVisible() and motion_enabled()
+                              and (mode_changed or accent_changed)) else None
+        center = self.mode_cards.selected_center(self) if mode_changed else None
         self._mode = mode
         self._accent = accent
-        self._pal = theme.palette(mode, accent)
         parent = self.parent()
         if hasattr(parent, "preview_theme"):
             parent.preview_theme(mode, accent)
         else:
-            app = QApplication.instance()
-            if app is not None:
-                theme.apply(app, self._pal)
-        self._apply_palette(self._pal)
-        if old_pixmap is not None and center is not None:
-            self._theme_veil = play_veil(
-                self, old_pixmap, center, new_effective == "dark")
+            theme.apply(QApplication.instance(), pal)
+        self._apply_palette(pal)
+        if old is not None:
+            transition(self, old, 390 if center is not None else 220,
+                       QPointF(center) if center is not None else None)
 
     def _apply_palette(self, pal):
         self._pal = pal
@@ -859,6 +834,7 @@ class SettingsDialog(QDialog):
             "error": self._pal["danger"],
         }
         if hasattr(self, "status_label"):
+            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
             self.status_label.setText("● " + text)
             self.status_label.setStyleSheet(
                 f"color: {colors.get(kind, colors['muted'])}; font-size: 12px;")
@@ -889,13 +865,28 @@ class SettingsDialog(QDialog):
         config = self._validate()
         if not config:
             return
-        settings.save(config)
-        self._background_saved = backdrop.snapshot()
+        previous = settings.load()
+        try:
+            settings.save(config)
+        except OSError:
+            self._set_status("无法保存设置，请检查数据目录权限", "error")
+            return
+        try:
+            backdrop.commit()
+        except OSError:
+            try:
+                settings.save(previous)
+            except OSError:
+                self._set_status("背景保存失败，设置也无法恢复，请检查数据目录", "error")
+                return
+            self._set_status("无法保存背景图片，请检查数据目录权限", "error")
+            return
+        self._background_timer.stop()
         self.accept()
 
     def reject(self):
-        # 取消时把背景图也还原回去（滑块和主题由主窗口按原来的设置重画）
-        backdrop.restore(self._background_saved)
+        self._background_timer.stop()
+        backdrop.discard()
         super().reject()
 
     def _open_data_folder(self):
@@ -911,7 +902,7 @@ class SettingsDialog(QDialog):
 
 
 def _button(text, kind=None):
-    button = QPushButton(text)
+    button = AnimatedButton(text)
     if kind:
         button.setProperty("kind", kind)
     button.setCursor(cursor_theme.hand())

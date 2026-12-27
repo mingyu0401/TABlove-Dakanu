@@ -613,7 +613,7 @@ class ThemeTest(unittest.TestCase):
             self.assertEqual(pal["mode"], mode)
             self.assertEqual(pal["accent"], "#FF7AB6")
             qss = theme.build_qss(pal)
-            self.assertIn(pal["bg_top"], qss)
+            self.assertIn(pal["card"], qss)
             self.assertNotIn("$", qss)
 
     def test_unknown_accent_falls_back(self):
