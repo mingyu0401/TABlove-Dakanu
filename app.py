@@ -104,11 +104,7 @@ class Bridge(QObject):
     idle = Signal(int)
     analysis_done = Signal(str, int)
     analysis_error = Signal(str, int)
-    web_progress = Signal(str)
-    web_done = Signal(bool)
-    web_ready = Signal()
-    web_shown = Signal(bool)
-    web_exit = Signal()
+    web_event = Signal(object, object)
 
 
 class _HeaderView(QHeaderView):
@@ -553,11 +549,7 @@ class MainWindow(QMainWindow):
         self.bridge.idle.connect(self._on_idle)
         self.bridge.analysis_done.connect(self._on_analysis)
         self.bridge.analysis_error.connect(self._on_analysis_error)
-        self.bridge.web_progress.connect(self._on_web_progress)
-        self.bridge.web_done.connect(self._on_web_done)
-        self.bridge.web_ready.connect(self._on_web_ready)
-        self.bridge.web_shown.connect(self._on_web_shown)
-        self.bridge.web_exit.connect(self._on_web_exit)
+        self.bridge.web_event.connect(self._on_web_event)
 
         # 界面状态的持久化：勾选和列宽一变就防抖存盘，退出时再整体存一次
         self._layout_ready = False
@@ -1165,10 +1157,11 @@ class MainWindow(QMainWindow):
         self.text_btn.setEnabled(idle)
         self.start_btn.setEnabled(idle and bool(names))
         self.requery_btn.setEnabled(
-            not self.recognizing and bool(selected))
+            not self.refreshing and not self.recognizing and bool(selected))
         self.query_btn.setEnabled(
-            not self.recognizing and bool(selected))
+            not self.refreshing and not self.recognizing and bool(selected))
         self.retry_btn.setEnabled(idle and has_errors)
+        self.web_btn.setEnabled(not self.refreshing)
         self.web_btn.setText("切回查询界面" if self.web_visible else "内置浏览器")
         self.stop_btn.setEnabled(self.busy)
         self.copy_btn.setEnabled(bool(self.rows))
@@ -1899,7 +1892,6 @@ class MainWindow(QMainWindow):
         count = self._enqueue_recheck(sorted(failed))
         if count:
             self._set_status(f"{count} 个待重查项已重新排队")
-            self.saved_this_run = False
 
     def _enqueue_recheck(self, indexes):
         """把指定行重新排队；手里有旧数据的行记下来，重查失败时拿旧数据顶回。"""
@@ -1970,24 +1962,8 @@ class MainWindow(QMainWindow):
                     event = json.loads(line)
                 except ValueError:
                     continue
-                kind = event.get("event")
-                if kind == "item":
-                    name = event.get("name")
-                    if event.get("ok"):
-                        self.bridge.web_progress.emit(f"内置浏览器：「{name}」战绩已刷新")
-                    else:
-                        self.bridge.web_progress.emit(
-                            f"内置浏览器：「{name}」{event.get('reason') or '没有刷新出来'}")
-                elif kind == "error":
-                    self.bridge.web_progress.emit(f"内置浏览器：{event.get('message')}")
-                elif kind == "ready":
-                    self.bridge.web_ready.emit()
-                elif kind == "done":
-                    self.bridge.web_done.emit(True)
-                elif kind == "shown":
-                    self.bridge.web_shown.emit(True)
-                elif kind == "hidden":
-                    self.bridge.web_shown.emit(False)
+                if isinstance(event, dict):
+                    self.bridge.web_event.emit(process, event)
         except (OSError, ValueError):
             pass
         finally:
@@ -1995,7 +1971,7 @@ class MainWindow(QMainWindow):
                 process.wait(timeout=5)
             except Exception:
                 pass
-            self.bridge.web_exit.emit()
+            self.bridge.web_event.emit(process, {"event": "exit"})
 
     def _start_web_refresh(self, keywords):
         """让常驻的内置浏览器在 dakanu.cn 逐个搜这些名字；成功发出指令返回 True。"""
@@ -2011,13 +1987,12 @@ class MainWindow(QMainWindow):
             self._update_buttons()
             self._set_status("内置浏览器没有响应，可稍后再点“重试失败项”", error=True)
             return False
-        if not self.web_visible:
-            self._web_send({"cmd": "show"})  # 刷新时把浏览器切到前面，能看到搜索过程
+        self.retried_this_run = True
         return True
 
     def _toggle_web(self):
         """在查询界面和内置浏览器之间切换显示。"""
-        if not self._ensure_web():
+        if self.refreshing or not self._ensure_web():
             return
         if self.web_visible:
             self._web_send({"cmd": "hide"})
@@ -2051,37 +2026,38 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError):
             pass
 
-    def _on_web_progress(self, message):
-        self._set_status(message)
-
-    def _on_web_ready(self):
-        self.web_ready = True
-        self._update_buttons()
-
-    def _on_web_shown(self, visible):
-        self.web_visible = visible
-        self._update_buttons()
-
-    def _on_web_exit(self):
-        """浏览器子进程结束（被关掉或异常退出）。"""
-        was_refreshing = self.refreshing
-        self.web_process = None
-        self.web_ready = False
-        self.web_visible = False
-        self.refreshing = False
-        self._update_buttons()
-        if was_refreshing:
-            self._on_web_done(False)
+    def _on_web_event(self, process, event):
+        if process is not self.web_process:
+            return
+        kind = event.get("event")
+        if kind == "item" and self.refreshing:
+            detail = "战绩已刷新" if event.get("ok") else event.get("reason") or "没有刷新出来"
+            self._set_status(f"内置浏览器：「{event.get('name')}」{detail}")
+        elif kind == "error":
+            self._set_status(f"内置浏览器：{event.get('message')}", error=True)
+        elif kind == "ready":
+            self.web_ready = True
+        elif kind in ("shown", "hidden"):
+            self.web_visible = kind == "shown"
+            self._update_buttons()
+        elif kind == "done" and self.refreshing:
+            self._on_web_done(event.get("ok", True))
+        elif kind == "exit":
+            self.web_process = None
+            self.web_ready = False
+            self.web_visible = False
+            if self.refreshing:
+                self._on_web_done(False)
+            else:
+                self._update_buttons()
 
     def _on_web_done(self, ok):
         self.refreshing = False
-        self._update_buttons()
         only, self._retry_only = self._retry_only, None
-        if not ok:
-            self._set_status("内置浏览器没有正常跑完，可稍后再点“重试失败项”", error=True)
-            return
-        self._set_status("内置浏览器刷新完成，正在重新查询待重查项…")
         self._retry_failed(only=only)
+        if not ok:
+            self._set_status("内置浏览器刷新未完成，已尝试直接重新查询待重查项", error=True)
+        self._update_buttons()
 
     def _requery_selected(self):
         self._run_selected(force=True)
@@ -2091,7 +2067,7 @@ class MainWindow(QMainWindow):
 
     def _run_selected(self, force):
         """查询选中的行；force=True 时跳过缓存请求服务器刷新。"""
-        if self.recognizing:
+        if self.recognizing or self.refreshing:
             return
         indexes = self._selected_indexes()
         if not indexes:

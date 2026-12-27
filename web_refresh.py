@@ -4,7 +4,7 @@
 （WebView2 可以，QtWebEngine 和 Python http.client 都会被判成 session_required）。
 
 这里是一个常驻进程：主程序通过 stdin 发 JSON 指令，浏览器通过 stdout 回 JSON 事件。
-刷新完成后窗口不销毁，可以和查询界面来回切换显示；点窗口的关闭按钮只是隐藏。
+刷新完成后自动隐藏窗口，浏览器继续常驻；点窗口的关闭按钮也只会隐藏。
 
 指令（stdin，每行一个 JSON）：
   {"cmd": "refresh", "names": ["名字1", "名字2"]}  逐个站内搜索，等网站把战绩刷进缓存
@@ -13,7 +13,7 @@
 事件（stdout，每行一个 JSON）：
   {"event": "ready"}                                首页就绪，可以接收指令
   {"event": "item", "name", "uid", "ok", "reason"}  单个名字处理完
-  {"event": "done"}                                 一批 refresh 跑完
+  {"event": "done", "ok": true}                     一批 refresh 跑完，窗口已隐藏
   {"event": "error", "message"}                     出错
   {"event": "shown"} / {"event": "hidden"}          窗口显示状态变化
   {"event": "exit"}                                 进程即将退出
@@ -202,8 +202,43 @@ def _run(window, names):
     return results
 
 
+def _attach_windows_pipes():
+    """Windows 打包版的无控制台入口需要重新连接父进程传入的标准管道。"""
+    if sys.platform != "win32" or (sys.stdin is not None and sys.stdout is not None):
+        return
+    import ctypes
+    import msvcrt
+
+    handle_for = ctypes.windll.kernel32.GetStdHandle
+    handle_for.argtypes = (ctypes.c_int,)
+    handle_for.restype = ctypes.c_void_p
+    for name, number, direction, flags in (
+            ("stdin", -10, "r", os.O_RDONLY), ("stdout", -11, "w", os.O_WRONLY)):
+        if getattr(sys, name) is not None:
+            continue
+        handle = handle_for(number)
+        if handle in (None, ctypes.c_void_p(-1).value):
+            continue
+        fd = msvcrt.open_osfhandle(handle, flags | os.O_BINARY)
+        setattr(sys, name, os.fdopen(fd, direction, encoding="utf-8", errors="replace"))
+
+
+def _show_window(window, visible):
+    try:
+        if visible:
+            window.show()
+        else:
+            window.hide()
+    except Exception as error:
+        action = "显示" if visible else "隐藏"
+        _emit({"event": "error", "message": f"{action}窗口失败：{error}"})
+        return False
+    _emit({"event": "shown" if visible else "hidden"})
+    return True
+
+
 def _serve(window, state):
-    """常驻模式：读 stdin 指令，刷新完不关窗口。"""
+    """常驻模式：读 stdin 指令，刷新结束后隐藏窗口。"""
     try:
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
@@ -223,24 +258,21 @@ def _serve(window, state):
         action = command.get("cmd")
         if action == "quit":
             break
-        if action == "show":
-            try:
-                window.show()
-                _emit({"event": "shown"})
-            except Exception as error:
-                _emit({"event": "error", "message": f"显示窗口失败：{error}"})
-        elif action == "hide":
-            try:
-                window.hide()
-                _emit({"event": "hidden"})
-            except Exception as error:
-                _emit({"event": "error", "message": f"隐藏窗口失败：{error}"})
+        if action in ("show", "hide"):
+            _show_window(window, action == "show")
         elif action == "refresh":
+            ok = False
+            _show_window(window, True)
             try:
                 _run(window, command.get("names") or [])
-            except Exception as error:  # 浏览器里出任何岔子都要能正常收尾
+                ok = True
+            except Exception as error:
                 _emit({"event": "error", "message": f"{type(error).__name__}: {error}"})
-            _emit({"event": "done"})
+            finally:
+                hidden = _show_window(window, False)
+                _emit({"event": "done", "ok": ok, "hidden": hidden})
+            if not hidden:
+                break  # 隐藏失败时销毁窗口，下一次可重启浏览器
     state["closing"] = True
     try:
         window.destroy()
@@ -286,6 +318,11 @@ def main(argv):
         _emit({"event": "error", "message": "内置浏览器组件缺失（pywebview）"})
         return 1
 
+    if not names:
+        _attach_windows_pipes()
+        if sys.stdin is None or sys.stdout is None:
+            return 1
+
     state = {"closing": False}
     window = webview.create_window(TITLE, HOME, width=1180, height=820, hidden=hidden)
 
@@ -322,7 +359,8 @@ def main(argv):
 
     webview.start(worker, storage_path=str(storage.data_folder() / "webview"))
     _emit({"event": "exit"})
-    sys.stdout.flush()
+    if sys.stdout is not None:
+        sys.stdout.flush()
     os._exit(0)  # 读 stdin 的线程可能还阻塞着，直接结束进程
 
 

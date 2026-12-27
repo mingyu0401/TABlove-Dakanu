@@ -1,4 +1,5 @@
 import gzip
+import io
 import json
 import os
 import sys
@@ -21,6 +22,7 @@ import settings  # noqa: E402
 import sounds  # noqa: E402
 import storage  # noqa: E402
 import theme  # noqa: E402
+import web_refresh  # noqa: E402
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "sample_scoreboard_clean.webp")
 SAMPLE_SMALL = os.path.join(os.path.dirname(__file__), "sample_scoreboard_blue_top.webp")
@@ -604,6 +606,40 @@ class SettingsTest(unittest.TestCase):
     def test_ocr_fixes_round_trip_and_filtering(self):
         settings.save({"ocr_fixes": {"、": "丶", "ゝ": "X", "ab": "c", "": "x"}})
         self.assertEqual(settings.load()["ocr_fixes"], {"、": "丶", "ゝ": "X"})
+
+
+class BrowserRefreshTest(unittest.TestCase):
+    def refresh(self, search_error=None, hide_error=None):
+        window = mock.Mock()
+        window.hide.side_effect = hide_error
+        commands = io.StringIO("\n".join(
+            json.dumps(command) for command in
+            ({"cmd": "refresh", "names": ["青空"]}, {"cmd": "quit"})))
+        state = {"closing": False}
+        with (
+            mock.patch.object(sys, "stdin", commands),
+            mock.patch.object(web_refresh, "_run", side_effect=search_error) as run,
+            mock.patch.object(web_refresh, "_emit") as emit,
+        ):
+            web_refresh._serve(window, state)
+        run.assert_called_once_with(window, ["青空"])
+        self.assertEqual(window.method_calls, [mock.call.show(), mock.call.hide(), mock.call.destroy()])
+        self.assertTrue(state["closing"])
+        return [call.args[0] for call in emit.call_args_list]
+
+    def test_refresh_hides_window_before_signalling_done(self):
+        events = self.refresh()
+        self.assertEqual([event["event"] for event in events], ["ready", "shown", "hidden", "done"])
+        self.assertEqual(events[-1], {"event": "done", "ok": True, "hidden": True})
+
+    def test_refresh_error_still_hides_window(self):
+        events = self.refresh(search_error=RuntimeError("search"))
+        self.assertEqual([event["event"] for event in events][-3:], ["error", "hidden", "done"])
+        self.assertEqual(events[-1], {"event": "done", "ok": False, "hidden": True})
+
+    def test_native_hide_error_still_finishes_refresh_and_destroys_window(self):
+        events = self.refresh(hide_error=RuntimeError("hide"))
+        self.assertEqual(events[-1], {"event": "done", "ok": True, "hidden": False})
 
 
 class ThemeTest(unittest.TestCase):

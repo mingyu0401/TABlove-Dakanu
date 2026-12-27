@@ -70,6 +70,11 @@ class AnimatedButton(QPushButton):
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
 
 
+def _refresh_rate(screen):
+    rate = screen.refreshRate() if screen is not None else 0
+    return min(rate, 240.0) if math.isfinite(rate) and rate > 0 else 60.0
+
+
 class SnapshotTransition(QWidget):
     """绘制上一画面的快照。当前组件保持可直接交互。"""
 
@@ -82,17 +87,25 @@ class SnapshotTransition(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setGeometry(parent.rect())
         parent.installEventFilter(self)
-        self.animation = QVariantAnimation(self)
-        self.animation.valueChanged.connect(self._set_progress)
-        self.animation.finished.connect(self.stop)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._frame)
+        self._rate = 0.0
+        if center is not None:
+            dx = max(center.x(), self.width() - center.x())
+            dy = max(center.y(), self.height() - center.y())
+            self._radius = math.hypot(dx, dy)
 
     def start(self, duration):
+        self._duration = duration / 1000
+        self._started = time.perf_counter()
         self.show()
         self.raise_()
-        tween(self.animation, 0.0, 1.0, duration)
+        self._frame()
 
     def stop(self):
-        self.animation.stop()
+        self._timer.stop()
         self.hide()
         self.deleteLater()
 
@@ -101,9 +114,30 @@ class SnapshotTransition(QWidget):
             self.stop()
         return False
 
-    def _set_progress(self, value):
-        self.progress = value
-        self.update()
+    def _frame(self):
+        now = time.perf_counter()
+        elapsed = now - self._started
+        if elapsed >= self._duration:
+            self.stop()
+            return
+        rate = _refresh_rate(self.screen()) if self.center is not None else 60.0
+        if rate != self._rate:
+            self._rate = rate
+            self._frame_epoch = now
+            self._next_frame = 0
+
+        frame_time = self._frame_epoch + self._next_frame / rate
+        if now >= frame_time:
+            progress = elapsed / self._duration
+            self.progress = 1.0 - (1.0 - progress) ** 3
+            self.update()
+            # 按绝对时间对齐下一帧，错过的帧直接跳过。
+            current_frame = math.floor((now - self._frame_epoch) * rate)
+            self._next_frame = max(self._next_frame, current_frame) + 1
+            frame_time = self._frame_epoch + self._next_frame / rate
+
+        deadline = min(self._started + self._duration, frame_time)
+        self._timer.start(max(1, math.ceil((deadline - time.perf_counter()) * 1000)))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -113,9 +147,7 @@ class SnapshotTransition(QWidget):
             target.translate(-14 * self.progress, 0)
         else:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            dx = max(self.center.x(), self.width() - self.center.x())
-            dy = max(self.center.y(), self.height() - self.center.y())
-            radius = math.hypot(dx, dy) * self.progress
+            radius = self._radius * self.progress
             clip = QPainterPath()
             clip.addRect(target)
             clip.addEllipse(self.center, radius, radius)
