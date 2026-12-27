@@ -20,7 +20,7 @@ import settings
 import sounds
 import storage
 import theme
-from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, VERSION
+from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, LICENSE_URL, OCR_RECOMMENDED_MODEL, VERSION
 from motion import AnimatedButton, AnimatedStack, motion_enabled, transition
 from theme_widgets import ColorSwatches, ThemeModeCards
 
@@ -434,8 +434,7 @@ class SettingsDialog(QDialog):
         reason_hint.setObjectName("hint")
         reason_hint.setWordWrap(True)
         card_layout.addWidget(reason_hint)
-        model_hint = QLabel("国模推荐 Kimi K3.1 Pro，任意档位，OCR 很强，生僻字和符号都准；"
-                            "其他厂国模基本都不行，国外御三家没测。")
+        model_hint = QLabel(f"截图识别推荐 {OCR_RECOMMENDED_MODEL}。模型 ID 以接口返回为准。")
         model_hint.setObjectName("hint")
         model_hint.setWordWrap(True)
         card_layout.addWidget(model_hint)

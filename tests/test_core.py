@@ -45,6 +45,16 @@ SMALL_EXPECTED = [
 
 
 class TierLabelTest(unittest.TestCase):
+    def test_rank_order_compares_divisions_points_and_position(self):
+        self.assertLess(dakanu_api.rank_order("夸克Ⅱ"), dakanu_api.rank_order("夸克I"))
+        self.assertLess(dakanu_api.rank_order("夸克I"), dakanu_api.rank_order("超弦"))
+        self.assertLess(dakanu_api.rank_order("超弦 198分 top2"),
+                        dakanu_api.rank_order("超弦 199分 top5"))
+        self.assertLess(dakanu_api.rank_order("奇点 S17 top20"),
+                        dakanu_api.rank_order("奇点 S16 top9"))
+        self.assertIsNone(dakanu_api.rank_order("未定级"))
+        self.assertIsNone(dakanu_api.rank_order(None))
+
     def test_divisions(self):
         self.assertEqual(dakanu_api.tier_label(22), "电子II")
         self.assertEqual(dakanu_api.tier_label(25), "夸克IV")

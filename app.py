@@ -1,4 +1,9 @@
 """KLBQ赛前分析：对战截图 → 玩家 dakanu 战绩查询（PySide6 界面）。"""
+import multiprocessing
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+
 import ctypes
 import json
 import math
@@ -32,13 +37,14 @@ import dakanu_api
 import history
 import llm_analysis
 import llm_ocr
+import ocr_worker
 import query_cache
 import recognizer
 import settings
 import sounds
 import storage
 import theme
-from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, VERSION
+from appinfo import APP_NAME, DAKANU_URL, GITHUB_URL, OCR_RECOMMENDED_MODEL, VERSION
 from settings_dialog import SettingsDialog
 from motion import ActivityMeter, AnimatedButton, motion_enabled, transition
 from theme_widgets import ThemeSwitch
@@ -64,6 +70,8 @@ NAME_COL = 1
 UID_COL = 2
 LEVEL_COL = 3
 RANK_COL = 4
+KD_COL = 5
+HEADSHOT_COL = 6
 DAMAGE_COL = 7
 PRIVACY_COL = 8
 BEST_COL = 9
@@ -72,6 +80,19 @@ WINRATE_COL = 13
 STATUS_COL = 14
 # 段位文字按段位高低上色，这三列取 row 里的对应字段
 TIER_KEYS = {RANK_COL: "current_rank", BEST_COL: "best", SEASON_COL: "season_best"}
+HIGHEST_STATS = {
+    RANK_COL: ("current_rank", "当前段位最高"),
+    KD_COL: ("kd", "KD 最高"),
+    HEADSHOT_COL: ("headshot", "爆头率最高"),
+    DAMAGE_COL: ("round_damage", "回合伤害最高"),
+    BEST_COL: ("best", "历史最高段位最高"),
+    WINRATE_COL: ("win_rate", "胜率最高"),
+}
+STAT_COLORS = {
+    LEVEL_COL: "text_dim", UID_COL: "link", RANK_COL: "link", KD_COL: "warn",
+    HEADSHOT_COL: "success", DAMAGE_COL: "warn", PRIVACY_COL: "danger",
+    BEST_COL: "link", WINRATE_COL: "success",
+}
 RETRY_WAITS = (1,)  # 单个玩家失败后的自动重试间隔，长度即重试次数
 QUERY_WORKERS = 2  # 同时查询的玩家数；开始间隔仍由 ID_INTERVAL 全局限制
 ID_SYMBOLS = ("丶", "丨", "丿", "乀", "乁", "ヽ", "ヾ", "卩", "阝", "灬", "I")
@@ -327,9 +348,7 @@ class _Table(QTableWidget):
             rect = self.visualRect(self.model().index(row, col))
             if not rect.intersects(viewport.rect()):
                 continue
-            color_key = {LEVEL_COL: "text_dim", UID_COL: "link", DAMAGE_COL: "warn",
-                         PRIVACY_COL: "danger", WINRATE_COL: "success"}[col]
-            color = QColor(pal[color_key])
+            color = QColor(pal[STAT_COLORS[col]])
             progress = min(1.0, (now - started) / 0.38) if motion_enabled() else 1.0
             color.setAlphaF(0.62 + 0.34 * (1.0 - progress))
             painter.setPen(QPen(color, 1.1 + 0.8 * (1.0 - progress)))
@@ -520,6 +539,8 @@ class MainWindow(QMainWindow):
         self.active_versions = {}
         self._updating = False
         self.ocr_token = 0
+        self.ocr_stop = threading.Event()
+        self._ocr_lock = threading.Lock()
         self.analyzing = False
         self.analysis_token = 0
         self.analysis_summary = ""
@@ -711,9 +732,12 @@ class MainWindow(QMainWindow):
     def _import_bar(self):
         bar = QFrame()
         bar.setObjectName("importBar")
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(14, 10, 14, 10)
+        outer = QVBoxLayout(bar)
+        outer.setContentsMargins(14, 8, 14, 8)
+        outer.setSpacing(4)
+        layout = QHBoxLayout()
         layout.setSpacing(8)
+        outer.addLayout(layout)
         label = QLabel("导入对战")
         label.setObjectName("section")
         layout.addWidget(label)
@@ -739,6 +763,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.auto_parse_box)
         layout.addSpacing(8)
         layout.addWidget(self.start_btn)
+        hint = QLabel(f"推荐勾选「LLM 识别」读取截图，模型推荐 {OCR_RECOMMENDED_MODEL}。")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
         return bar
 
     def _history_card(self):
@@ -1427,23 +1455,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_stat_highlights(self):
         winners = {}
-
-        def add(index, col, tip):
-            key = (index, col)
-            if key in winners:
-                winners[key] += "；" + tip
-            else:
-                winners[key] = tip
-
-        editing = self._editing_cell()
-        for index in range(self.table.rowCount()):
-            for col in (LEVEL_COL, UID_COL, DAMAGE_COL, PRIVACY_COL, WINRATE_COL):
-                if editing == (index, col):
-                    continue  # 改正在编辑的格子会关掉编辑器，输入就丢了
-                item = self.table.item(index, col)
-                if item is not None:
-                    item.setToolTip("")
-
+        best_stats = {}
+        level_best = None
         uid_best = None
         for index in range(self.table.rowCount()):
             text = self._cell_text(index, UID_COL)
@@ -1451,40 +1464,39 @@ class MainWindow(QMainWindow):
                 value = int(text)
                 if uid_best is None or value > uid_best[0]:
                     uid_best = (value, index)
-        if uid_best is not None:
-            add(uid_best[1], UID_COL, "UID 最大")
-
-        level_best = None
-        damage_best = None
-        winrate_best = None
-        for index, row in self.rows.items():
-            if not row or row.get("error") or index >= self.table.rowCount():
+            row = self.rows.get(index)
+            if not row or row.get("error"):
                 continue
             level = row.get("level")
             if isinstance(level, (int, float)) and (level_best is None or level < level_best[0]):
                 level_best = (level, index)
-            damage = row.get("round_damage")
-            if isinstance(damage, (int, float)) and (damage_best is None or damage > damage_best[0]):
-                damage_best = (damage, index)
-            win_rate = row.get("win_rate")
-            if isinstance(win_rate, (int, float)) and (
-                    winrate_best is None or win_rate > winrate_best[0]):
-                winrate_best = (win_rate, index)
             if row.get("privacy") == "是":
-                add(index, PRIVACY_COL, "开启隐私保护")
-        if level_best is not None:
-            add(level_best[1], LEVEL_COL, "等级最低")
-        if damage_best is not None:
-            add(damage_best[1], DAMAGE_COL, "回合伤害最高")
-        if winrate_best is not None:
-            add(winrate_best[1], WINRATE_COL, "胜率最高")
+                winners[(index, PRIVACY_COL)] = "开启隐私保护"
+            for col, (field, _tip) in HIGHEST_STATS.items():
+                value = row.get(field)
+                if col in TIER_KEYS:
+                    value = dakanu_api.rank_order(value)
+                elif not isinstance(value, (int, float)) or not math.isfinite(value):
+                    continue
+                best = best_stats.get(col)
+                if value is not None and (best is None or value > best[0]):
+                    best_stats[col] = (value, index)
 
-        for (index, col), tip in winners.items():
+        if uid_best is not None:
+            winners[(uid_best[1], UID_COL)] = "UID 最大"
+        if level_best is not None:
+            winners[(level_best[1], LEVEL_COL)] = "等级最低"
+        for col, (_value, index) in best_stats.items():
+            winners[(index, col)] = HIGHEST_STATS[col][1]
+
+        editing = self._editing_cell()
+        uid_cells = {(index, UID_COL) for index in range(self.table.rowCount())}
+        for index, col in self.table.highlights.keys() | winners.keys() | uid_cells:
             if editing == (index, col):
                 continue
             item = self.table.item(index, col)
             if item is not None:
-                item.setToolTip(tip)
+                item.setToolTip(winners.get((index, col), ""))
         self.table.set_highlights(winners)
 
     # 单元格编辑 ----------------------------------------------------------
@@ -1612,25 +1624,31 @@ class MainWindow(QMainWindow):
         self.run_time = ""
         self.saved_this_run = False
         self.preview.clear()
+        self.ocr_stop = threading.Event()
+        args = (source, token)
         if self.llm_box.isChecked():
             self._set_status(f"正在调用 LLM 识别截图（{settings.load()['model']}）…")
             target = self._llm_job
         else:
-            self._set_status("正在识别截图中：首次使用需要加载模型，约 30 秒，请稍候…")
+            self._set_status("正在离线识别截图，CPU 上限 30%，请稍候…")
             target = self._ocr_job
+            args += (self.ocr_stop,)
         self._notice_title()
         self._update_buttons()
-        threading.Thread(target=target, args=(source, token), daemon=True).start()
+        threading.Thread(target=target, args=args, daemon=True).start()
 
-    def _ocr_job(self, source, token):
+    def _ocr_job(self, source, token, cancelled):
         try:
-            names = recognizer.recognize(
-                source,
-                on_update=lambda names, index: self.bridge.ocr_update.emit(names, index, token),
-            )
-            self.bridge.ocr_done.emit(names, token)
+            with self._ocr_lock:
+                names = ocr_worker.recognize(
+                    source, settings.load().get("ocr_fixes"), cancelled,
+                    on_update=lambda names, index: self.bridge.ocr_update.emit(names, index, token),
+                )
+            if names is not None and not cancelled.is_set():
+                self.bridge.ocr_done.emit(names, token)
         except Exception as error:
-            self.bridge.ocr_error.emit(str(error), token)
+            if not cancelled.is_set():
+                self.bridge.ocr_error.emit(str(error), token)
 
     def _llm_job(self, source, token):
         try:
@@ -2188,6 +2206,7 @@ class MainWindow(QMainWindow):
         if not self.busy:
             return
         if self.recognizing:
+            self.ocr_stop.set()
             self.ocr_token += 1
             self.recognizing = False
             self.busy = False
@@ -2630,6 +2649,7 @@ class MainWindow(QMainWindow):
 
     def _quit_from_tray(self):
         self._quitting = True
+        self.ocr_stop.set()
         self._save_layout()
         self._close_web()
         if self.tray is not None:
@@ -2664,6 +2684,7 @@ class MainWindow(QMainWindow):
             self._hide_to_tray()
             return
         self.stop_event.set()
+        self.ocr_stop.set()
         self._close_web()
         if self.tray is not None:
             self.tray.hide()

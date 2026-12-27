@@ -9,9 +9,11 @@
 import gzip
 import http.client
 import json
+import re
 import socket
 import ssl
 import time
+import unicodedata
 from datetime import datetime
 from urllib.parse import quote
 
@@ -191,6 +193,27 @@ def tier_label(segment):
         if low <= segment <= high:
             return f"{name}{divisions[segment - low]}" if divisions else name
     return "未定级"
+
+
+_TIER_SEGMENTS = {tier_label(segment): segment for segment in range(1, TIERS[-1][1] + 1)}
+_RANK_POINTS = re.compile(r"(-?\d+)\s*分")
+_RANK_POSITION = re.compile(r"\btop\s*(\d+)\b", re.IGNORECASE)
+
+
+def rank_order(label):
+    """从显示文本恢复段位顺序，历史记录与新结果均可比较。"""
+    if not isinstance(label, str) or not label.strip():
+        return None
+    tier, *tail = unicodedata.normalize("NFKC", label).strip().split(maxsplit=1)
+    segment = _TIER_SEGMENTS.get(tier)
+    if segment is None:
+        return None
+    detail = tail[0] if tail else ""
+    points = _RANK_POINTS.search(detail)
+    match = _RANK_POSITION.search(detail)
+    position = int(match[1]) if match else 0
+    return (segment, int(points[1]) if points else float("-inf"),
+            -position if position else float("-inf"))
 
 
 def current_rank_label(rank):

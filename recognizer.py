@@ -5,10 +5,10 @@
 """
 import re
 from collections import Counter
+from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageOps
-from rapidocr_onnxruntime import RapidOCR
 
 KD_PATTERN = re.compile(r"^\d{1,3}/\d{1,3}/\d{1,3}$")
 NOISE_PREFIX = re.compile(r"^[^一-鿿A-Za-z0-9丶]+")
@@ -19,14 +19,11 @@ FALLBACK_ROWS = [341, 378, 416, 453, 491, 674, 712, 749, 787, 824]
 FALLBACK_REF = (2000, 1125)
 FALLBACK_KD_X = 0.397
 
-_engine = None
+@lru_cache(maxsize=1)
+def _ocr(threads):
+    from rapidocr_onnxruntime import RapidOCR
 
-
-def _ocr():
-    global _engine
-    if _engine is None:
-        _engine = RapidOCR()
-    return _engine
+    return RapidOCR(intra_op_num_threads=threads, inter_op_num_threads=1)
 
 
 def _clean(text):
@@ -54,8 +51,8 @@ def clean_name(text):
     return "".join(text.split()).translate(_fix_table)
 
 
-def _kd_rows(img):
-    result, _ = _ocr()(np.array(img))
+def _kd_rows(img, engine):
+    result, _ = engine(np.array(img))
     rows = []
     for box, text, _score in result or []:
         if KD_PATTERN.match(text.replace(" ", "")):
@@ -83,13 +80,13 @@ def _cells(img, rows):
     return [(int(x0), int(cy - half), int(x1), int(cy + half)) for cy in centers]
 
 
-def _read_cell(img, box, scale, enhance):
+def _read_cell(img, box, scale, enhance, engine):
     """用指定放大/增强方式识别一个名字格。"""
     crop = img.crop(box)
     if enhance:
         crop = ImageOps.autocontrast(crop.convert("L")).convert("RGB")
     crop = crop.resize((crop.width * scale, crop.height * scale), Image.LANCZOS)
-    result, _ = _ocr()(np.array(crop))
+    result, _ = engine(np.array(crop))
     pieces = []
     for piece_box, text, _score in result or []:
         cleaned = _clean(text)
@@ -99,21 +96,25 @@ def _read_cell(img, box, scale, enhance):
     return clean_name("".join(piece for _, piece in pieces))
 
 
-def recognize(source, on_update=None):
+def recognize(source, on_update=None, *, threads=-1):
     """source 可以是图片路径，也可以是 PIL Image。按截图从上到下返回玩家名列表。
 
     每识别完一格就投票并回调 on_update(names, index)，让界面能逐行显示、随后修正。
     识别失败的行保留空字符串，保持与截图行号对齐。
     """
-    img = source if isinstance(source, Image.Image) else Image.open(source)
-    img = img.convert("RGB")
-    rows = _kd_rows(img)
+    if isinstance(source, Image.Image):
+        img = source.convert("RGB")
+    else:
+        with Image.open(source) as image:
+            img = image.convert("RGB")
+    engine = _ocr(threads)
+    rows = _kd_rows(img, engine)
     boxes = _cells(img, rows)
     votes = [Counter() for _ in boxes]
     names = [""] * len(boxes)
     for scale, enhance in VARIANTS:
         for index, box in enumerate(boxes):
-            text = _read_cell(img, box, scale, enhance)
+            text = _read_cell(img, box, scale, enhance, engine)
             if text:
                 votes[index][text] += 1
             best = votes[index].most_common(1)[0][0] if votes[index] else ""
